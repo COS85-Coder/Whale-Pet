@@ -1,0 +1,50 @@
+{
+  "name": "jingniang-pet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "鲸娘桌宠 · Electron 桌面外壳（透明置顶 + 鼠标穿透 + 自动拉起后端）",
+  "main": "main.js",
+  "author": "深海鲸娘",
+  "license": "MIT",
+  "scripts": {
+    "start": "node_modules\\electron\\dist\\electron.exe .",
+    "start:posix": "node_modules/electron/dist/electron .",
+    "backend": "python -m uvicorn main:app --host 127.0.0.1 --port 8080",
+    "build": "electron-builder --win",
+    "build:portable": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.jingniang.pet",
+    "productName": "鲸娘桌宠",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "assets/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "鲸娘桌宠",
+      "artifactName": "${productName}-${version}-安装版.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-便携版.${ext}"
+    }
+  }
+}

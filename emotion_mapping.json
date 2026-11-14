@@ -1,0 +1,84 @@
+{
+  "_readme": [
+    "情绪 / 动作 → Live2D 表情 / 动作组 的映射表。改了保存，刷新网页就生效，不用重启。",
+    "键名是 models 下面的 model3.json 文件名；换了新模型就加一条同名条目。",
+    "emotions：8 个情绪标签（happy/excited/shy/neutral/sad/angry/hungry/sleepy）→ 表情名（必须是模型 Expressions 里的 Name）。",
+    "actionExpressions：后端动作词（eat/clap/cover_face/look_away/yawn…）→ 表情名。",
+    "actionMotions：后端动作词 → 动作组名（必须是模型 Motions 里的键，比如 Tap / 自拍）。",
+    "rest：归位时切回的「常态」表情名；留空则用「默认」。",
+    "扩展情绪（love/playful/scared/dizzy）后端暂时不发，留着给以后用。",
+    "全部留空也不会坏：前端会回落到内置映射，并在 F12 里 warn 一句。",
+    "动作组名已改为 Animation/ 下自己写的 4 段：Tap_Nod / Action_Shake / Action_LookAround / Action_Jump（官方 Animation/*.motion3.json 动的是 VTS 面捕参数，播了看不见）。"
+  ],
+  "models": {
+    "c_0120.model3.json": {
+      "label": "Q版小鲸鱼",
+      "rest": "默认",
+      "emotions": {
+        "happy": "开心兴奋",
+        "excited": "星星眼",
+        "shy": "脸红",
+        "neutral": "默认",
+        "sad": "悲伤",
+        "angry": "生气",
+        "hungry": "蛋包饭",
+        "sleepy": "闭眼口水",
+        "love": "爱心眼",
+        "playful": "调皮",
+        "scared": "流汗",
+        "dizzy": "晕晕"
+      },
+      "actionExpressions": {
+        "eat": "蛋包饭",
+        "feed": "蛋包饭",
+        "clap": "双手比耶",
+        "cover_face": "喵喵手~喵~动画",
+        "look_away": "调皮",
+        "yawn": "闭眼口水"
+      },
+      "actionMotions": {
+        "eat": "Idle",
+        "feed": "Idle",
+        "pat": "Tap_Nod",
+        "bubble": "Action_LookAround",
+        "angry": "Action_Shake",
+        "selfie": "Action_Jump"
+      },
+      "fallbackMotion": "Tap_Nod"
+    },
+    "大肥鱼.model3.json": {
+      "label": "大鲸鱼",
+      "rest": "默认",
+      "emotions": {
+        "happy": "＞＜",
+        "excited": "爱心眼",
+        "shy": "脸红",
+        "neutral": "默认",
+        "sad": "流泪",
+        "angry": "黑脸",
+        "hungry": "钢盆",
+        "sleepy": "圈圈眼",
+        "love": "爱心眼",
+        "playful": "兔牙",
+        "scared": "流冷汗"
+      },
+      "actionExpressions": {
+        "eat": "钢盆",
+        "feed": "钢盆",
+        "clap": "＞＜",
+        "cover_face": "＞＜",
+        "look_away": "屑屑眼",
+        "yawn": "圈圈眼"
+      },
+      "actionMotions": {
+        "eat": "Idle",
+        "feed": "Idle",
+        "pat": "Tap_Nod",
+        "bubble": "Action_LookAround",
+        "angry": "Action_Shake",
+        "selfie": "Action_Jump"
+      },
+      "fallbackMotion": "Tap_Nod"
+    }
+  }
+}

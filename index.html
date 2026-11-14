@@ -1,0 +1,3933 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>桌宠 · 小窝</title>
+
+<!-- ===== Live2D 依赖不写死在这里 =====
+     页面底部的引导脚本会按「Cubism Core → PIXI v6 → pixi-live2d-display 0.4」
+     的顺序动态加载，并且每个依赖都带多个镜像（fastly / cdn.jsdelivr / unpkg），
+     前一个失败自动换下一个。想改源就改底部脚本里的 SRC_* 数组。 -->
+<style>
+  /* ============ 设计变量 ============ */
+  :root {
+    --bg-top: #e8f4ff;
+    --bg-bottom: #f7fbff;
+    --card: #ffffff;
+    --card-soft: #f6faff;
+    --line: #dcecfb;
+    --text: #33475e;
+    --text-soft: #7c93ab;
+    --primary: #6fb4f5;
+    --primary-deep: #4a97e0;
+    --pink: #ffb3c9;
+    --pink-deep: #ff8fb0;
+    --shadow: 0 10px 30px rgba(96, 143, 196, 0.14);
+    --radius-lg: 22px;
+    --radius-md: 16px;
+    --radius-sm: 12px;
+    --font: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI",
+            "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  /* ===== Electron 桌面版：拖拽把手 =====
+     不再有"悬空热区"，也不画坐标：拖窗口只靠两处——
+       ① 模型画布（按住模型身体拖，preload 把 #live2d-container 认作拖拽区）
+       ② 按钮行里这个永远可见的「✥ 拖动」胶囊
+     拖拽期间模型会哭，松手擦眼泪，逻辑在 JS 的 beginDragCry/endDragCry。 */
+  .drag-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    padding: 9px 14px;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #7b8ea3;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.84);
+    border: 1px dashed rgba(120, 170, 220, 0.55);
+    box-shadow: 0 4px 12px rgba(120, 170, 220, 0.14);
+    cursor: grab;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-app-region: no-drag;
+    transition: transform 0.16s ease, box-shadow 0.16s ease, color 0.16s ease;
+  }
+  .drag-pill:hover {
+    color: #5b7390;
+    box-shadow: 0 8px 18px rgba(120, 170, 220, 0.22);
+  }
+  .drag-pill:active {
+    cursor: grabbing;
+    transform: scale(0.97);
+  }
+  /* 浏览器里没有窗口可拖，这个胶囊不显示 */
+  html:not(.in-electron) .drag-pill { display: none; }
+
+  /* ===== Electron 桌面版：整页透明 =====
+     窗口是透明的，网页自己那层渐变底/装饰圆必须全部去掉，
+     否则桌面上会出现一块"白底"。只保留聊天卡片、按钮、气泡自身底色。
+     窗口宽度 460px，会自动命中下面的 @media (max-width:860px) 单列布局。 */
+  html.in-electron { background: transparent !important; }
+
+  html.in-electron body {
+    background: transparent !important;
+    padding: 8px;
+  }
+
+  /* body::before / ::after 是两块装饰渐变圆，透明模式下会变成"雾斑" */
+  html.in-electron body::before,
+  html.in-electron body::after { display: none !important; }
+
+  /* 左侧桌宠区整块去壳：没有白底、没有边框、没有阴影，只留模型和按钮 */
+  html.in-electron .pet-panel {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0;
+    overflow: visible;
+  }
+
+  /* "桌宠 · 小窝"标题条贴壁纸会显得很脏，桌面版直接不显示 */
+  html.in-electron .panel-head { display: none !important; }
+
+  /* 模型框那层虚线边和白底同样去掉，模型才能真正"浮"在桌面上 */
+  html.in-electron #live2d-container {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+
+  /* 桌面版窗口只有 460px 宽：按钮缩一号，四个控件才排得进一行 */
+  html.in-electron .feed-btn {
+    min-width: 92px;
+    padding: 10px 15px;
+    font-size: 13px;
+    letter-spacing: 0.06em;
+  }
+  html.in-electron .drag-pill { padding: 9px 12px; }
+  html.in-electron .pet-bottom { gap: 7px; }
+
+  /* 聊天卡片保留自身底色（不然字看不见），只去掉外圈的边框和阴影 */
+  html.in-electron .chat-panel {
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+
+  /* 拖拽区之外的东西一律不许当拖拽区，否则按钮/输入框会点不动 */
+  button,
+  input,
+  textarea,
+  select,
+  label,
+  a,
+  .bubble,
+  #chat-log,
+  .chat-head,
+  .composer {
+    -webkit-app-region: no-drag;
+  }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    font-family: var(--font);
+    color: var(--text);
+    background:
+      radial-gradient(900px 500px at 12% -10%, #ffffffcc 0%, transparent 60%),
+      radial-gradient(700px 420px at 95% 110%, #ffe6f0aa 0%, transparent 65%),
+      linear-gradient(160deg, var(--bg-top) 0%, var(--bg-bottom) 55%, #f3f9ff 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    overflow: hidden;
+  }
+
+  /* 背景上的小装饰（纯 CSS，不占交互） */
+  body::before,
+  body::after {
+    content: "";
+    position: fixed;
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 0;
+  }
+  body::before {
+    width: 320px; height: 320px;
+    left: -120px; bottom: -140px;
+    background: radial-gradient(circle, #cfe7ff 0%, #cfe7ff00 70%);
+  }
+  body::after {
+    width: 260px; height: 260px;
+    right: -90px; top: -110px;
+    background: radial-gradient(circle, #ffe0ec 0%, #ffe0ec00 70%);
+  }
+
+  /* ============ 主容器 ============ */
+  .app {
+    position: relative;
+    z-index: 1;
+    width: min(1120px, 100%);
+    height: min(720px, 100%);
+    display: grid;
+    grid-template-columns: minmax(300px, 40%) 1fr;
+    gap: 18px;
+  }
+
+  /* ============ 左侧：桌宠区 ============ */
+  .pet-panel {
+    position: relative;       /* 给「人格：xxx」小字做定位基准 */
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+    border: 1px solid #eaf4ff;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px 0;
+  }
+
+  .panel-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .panel-title .spark {
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #a8d7ff, #ffc9dd);
+    box-shadow: 0 2px 8px rgba(120, 170, 220, 0.35);
+  }
+
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-soft);
+  }
+  .status .dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: #7ddba6;
+    box-shadow: 0 0 0 3px #e5f9ee;
+  }
+
+  /* 人格来源：极小一行字，悬停才明显（不抢镜，但要能一眼看到去哪改人设）。
+     它挂在 .pet-panel 右上角而不是 panel-head 里面 —— 因为 Electron 下 panel-head 是隐藏的。 */
+  .persona-hint {
+    position: absolute;
+    top: 8px;
+    right: 34px;              /* 让开右上角那个 ✕ 关闭键 */
+    z-index: 4;
+    font-size: 10px;
+    line-height: 1.2;
+    color: var(--text-soft);
+    opacity: 0.55;
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+    max-width: 62%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: opacity 0.2s ease;
+  }
+  .persona-hint:hover { opacity: 1; }
+  .panel-head { position: relative; }
+
+  /* Live2D 挂载位：后续把 canvas 朝这个 div 里塞即可。
+     纵向三段：画布(flex:1) → .pet-bottom(状态条 + 按钮行，固定高度，永不被压) */
+  .live2d-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  #live2d-container {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 160px;
+    border-radius: var(--radius-md);
+    border: 2px dashed rgba(120, 170, 220, 0.45);
+    background:
+      radial-gradient(circle at 50% 18%, #ffffff 0%, #eef7ff 55%, #e6f2ff 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;              /* 模型再大也只在自己框里缩放，绝不压到下面两排 */
+    transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  }
+
+  /* 底部固定的一条：状态面板在上，按钮行在下 */
+  .pet-bottom {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  /* Live2D 画布：绝对定位铺满容器，盖在占位图之上，不参与 flex 排版 */
+  #live2d-container canvas {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: block;
+  }
+
+  /* 加载 / 出错提示：模型没出来时给出原因，避免只看到一块空白 */
+  .live2d-tip {
+    position: relative;
+    z-index: 3;
+    max-width: 86%;
+    padding: 10px 14px;
+    font-size: 12px;
+    line-height: 1.7;
+    text-align: center;
+    color: #6b8095;
+    background: rgba(255, 255, 255, 0.86);
+    border-radius: 12px;
+    pointer-events: none;
+    box-shadow: 0 4px 12px rgba(120, 170, 220, 0.12);
+  }
+  .live2d-tip.err {
+    color: #b1566c;
+    background: rgba(255, 243, 246, 0.94);
+  }
+
+  #live2d-container.is-feeding {
+    animation: feedPulse 0.65s ease;
+  }
+  @keyframes feedPulse {
+    0%   { transform: scale(1);    box-shadow: none; }
+    35%  { transform: scale(1.015); box-shadow: 0 0 0 6px rgba(255, 179, 201, 0.28); }
+    100% { transform: scale(1);    box-shadow: none; }
+  }
+
+  /* 占位小可爱：模型加载后由 JS 自动隐藏 */
+  .placeholder {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    text-align: center;
+    pointer-events: none;
+    user-select: none;
+    transition: opacity 0.3s ease;
+  }
+
+  .ghost {
+    position: relative;
+    width: 132px;
+    height: 132px;
+    border-radius: 46% 46% 44% 44% / 52% 52% 46% 46%;
+    background: linear-gradient(160deg, #ffffff 0%, #eaf5ff 100%);
+    box-shadow: inset 0 -8px 16px rgba(150, 195, 235, 0.22),
+                0 12px 26px rgba(120, 170, 220, 0.18);
+    animation: floaty 3.4s ease-in-out infinite;
+  }
+  @keyframes floaty {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-9px); }
+  }
+
+  .ghost .eye {
+    position: absolute;
+    top: 48%;
+    width: 13px; height: 15px;
+    border-radius: 50%;
+    background: #40566e;
+    animation: blink 4.2s infinite;
+  }
+  .ghost .eye.left  { left: 34%; }
+  .ghost .eye.right { right: 34%; }
+  @keyframes blink {
+    0%, 92%, 100% { transform: scaleY(1); }
+    96%           { transform: scaleY(0.15); }
+  }
+
+  .ghost .blush {
+    position: absolute;
+    top: 60%;
+    width: 22px; height: 11px;
+    border-radius: 50%;
+    background: #ffcfdd;
+    opacity: 0.85;
+  }
+  .ghost .blush.left  { left: 20%; }
+  .ghost .blush.right { right: 20%; }
+
+  .ghost .mouth {
+    position: absolute;
+    top: 63%;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 16px; height: 8px;
+    border: 2px solid #40566e;
+    border-top: none;
+    border-radius: 0 0 12px 12px;
+    opacity: 0.75;
+  }
+
+  .placeholder-text {
+    font-size: 12.5px;
+    color: var(--text-soft);
+    line-height: 1.7;
+    letter-spacing: 0.3px;
+  }
+
+  /* ===== 启动唤醒：模型/后端没就绪时的"正在唤醒鲸娘…" ===== */
+  .wake-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    margin-top: 12px;
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.82);
+    border: 1px solid rgba(255, 194, 218, 0.75);
+    box-shadow: 0 6px 18px rgba(150, 175, 205, 0.18);
+    font-size: 12.5px;
+    letter-spacing: 0.4px;
+    color: #6d8399;
+  }
+  .wake-dots { display: inline-flex; gap: 4px; }
+  .wake-dots i {
+    width: 5px; height: 5px; border-radius: 50%;
+    background: #ff9dc0;
+    animation: wakePulse 1.1s ease-in-out infinite;
+  }
+  .wake-dots i:nth-child(2) { animation-delay: 0.18s; }
+  .wake-dots i:nth-child(3) { animation-delay: 0.36s; }
+  @keyframes wakePulse {
+    0%, 100% { transform: translateY(0) scale(0.7); opacity: 0.45; }
+    50%      { transform: translateY(-3px) scale(1); opacity: 1; }
+  }
+  .wake-bar {
+    width: 96px; height: 4px; border-radius: 999px; overflow: hidden;
+    background: rgba(255, 214, 229, 0.7);
+  }
+  .wake-bar span {
+    display: block; height: 100%; width: 30%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #ffc2d8, #ff8fbe);
+    animation: wakeSlide 1.5s ease-in-out infinite;
+  }
+  @keyframes wakeSlide {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(340%); }
+  }
+
+  /* 投喂成功飘心（纯装饰） */
+  .heart {
+    position: absolute;
+    font-size: 18px;
+    color: var(--pink-deep);
+    pointer-events: none;
+    animation: heartUp 1.1s ease-out forwards;
+  }
+  @keyframes heartUp {
+    0%   { transform: translateY(0) scale(0.6); opacity: 0; }
+    25%  { opacity: 1; }
+    100% { transform: translateY(-90px) scale(1.15); opacity: 0; }
+  }
+
+  /* ---------- 动作特效层 ----------
+     官方这皮没有能看得见的动作，身体只动一点点；所以点按钮时在画布上叠一层纯 CSS 特效，
+     让"有反应"这件事肉眼可见。全部 pointer-events: none，不挡点击、2 秒后自己删掉。 */
+  .fx-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 3;
+  }
+
+  .fx {
+    position: absolute;
+    font-size: 26px;
+    line-height: 1;
+    opacity: 0;
+    will-change: transform, opacity;
+    animation: fxUp 1.9s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+  }
+
+  .fx-heart { color: #ff7fa8; text-shadow: 0 1px 2px rgba(255, 255, 255, 0.9); }
+  .fx-spark { color: #ffd166; text-shadow: 0 1px 2px rgba(255, 255, 255, 0.9); }
+
+  .fx-bubble {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid rgba(110, 180, 245, 0.9);
+    background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.95), rgba(150, 205, 255, 0.18));
+    animation: fxUp 2s ease-out forwards;
+  }
+
+  .fx-anger {
+    animation: fxPop 1.5s ease-out forwards;
+    filter: drop-shadow(0 1px 2px rgba(255, 255, 255, 0.8));
+  }
+
+  /* 拖拽难过时的泪全部由模型自带参数驱动，这里不再画 DOM 水珠 */
+
+  @keyframes fxUp {
+    0%   { opacity: 0; transform: translateY(6px) scale(0.55); }
+    18%  { opacity: 1; }
+    70%  { opacity: 0.9; }
+    100% { opacity: 0; transform: translateY(-96px) scale(1.1); }
+  }
+
+  @keyframes fxPop {
+    0%   { opacity: 0; transform: scale(0.3) rotate(-12deg); }
+    22%  { opacity: 1; transform: scale(1.2) rotate(4deg); }
+    60%  { opacity: 0.95; transform: scale(1) rotate(0deg); }
+    100% { opacity: 0; transform: scale(0.85) translateY(-14px); }
+  }
+
+  /* 蹦一下：把 canvas 整体往上顶一下，配合动作组 Action_Jump 就是"跳" */
+  #live2d-container.is-hopping canvas {
+    animation: petHop 0.68s cubic-bezier(0.3, 0.8, 0.4, 1);
+  }
+
+  @keyframes petHop {
+    0%   { transform: translateY(0); }
+    28%  { transform: translateY(-18px); }
+    55%  { transform: translateY(3px); }
+    75%  { transform: translateY(-4px); }
+    100% { transform: translateY(0); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fx, .fx-anger, #live2d-container.is-hopping canvas { animation: none; opacity: 0; }
+  }
+
+  /* 喂饭按钮 */
+  .feed-btn {
+    margin-top: 12px;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 156px;
+    padding: 12px 24px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: #fff;
+    border: none;
+    border-radius: 999px;
+    cursor: pointer;
+    background: linear-gradient(135deg, var(--pink) 0%, var(--pink-deep) 100%);
+    box-shadow: 0 8px 20px rgba(255, 143, 176, 0.38);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+  }
+  .feed-btn:hover  { transform: translateY(-2px); box-shadow: 0 12px 24px rgba(255, 143, 176, 0.46); }
+  .feed-btn:active { transform: translateY(0) scale(0.97); }
+  .feed-btn:disabled { cursor: not-allowed; filter: grayscale(0.25); opacity: 0.7; transform: none; }
+
+  /* 按钮行：喂饭 + 一键变身 + ✥ 拖动 + 粉色小圆点，一行居中，窄窗口自动换行 */
+  .btn-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 0;
+  }
+  .btn-row .feed-btn { margin-top: 0; }
+
+  /* 一键变身：粉色调再深一点点，跟喂饭区分开，但仍是同一套圆角风格 */
+  .switch-btn {
+    background: linear-gradient(135deg, #ff9dbb 0%, #ff6f9c 100%);
+    box-shadow: 0 8px 20px rgba(255, 111, 156, 0.38);
+  }
+  .switch-btn:hover { box-shadow: 0 12px 24px rgba(255, 111, 156, 0.48); }
+
+  /* ============ 状态面板：饥饿 / 好感 / 心情 ============ */
+  .stat-panel {
+    margin-top: 0;
+    padding: 9px 13px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.66);
+    border: 1px solid rgba(255, 205, 224, 0.6);
+    box-shadow: 0 6px 16px rgba(150, 175, 205, 0.12);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    transition: opacity 0.3s ease;
+  }
+  html.in-electron .stat-panel { background: rgba(255, 255, 255, 0.52); }
+  .stat-panel.is-unknown { opacity: 0.5; }
+
+  .stat-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 19px;          /* 留足高度，胶囊上下都不被压到/裁到 */
+  }
+  /* 标签：半透明胶囊（小号白字 + 毛玻璃底 + 一点微光）
+     不设固定宽度、flex-shrink:0 —— 界面变窄或模型缩放时只压进度条，不会挤扁标签、
+     也不会盖到 .stat-track 上；胶囊自身在流内，不越出面板，所以不会被 overflow 裁掉 */
+  .stat-name {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: 0.6px;
+    white-space: nowrap;
+    color: rgba(255, 255, 255, 0.97);
+    background: rgba(118, 148, 184, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.36);
+    box-shadow: 0 1px 4px rgba(112, 142, 178, 0.24),
+                inset 0 1px 0 rgba(255, 255, 255, 0.34);
+    text-shadow: 0 1px 2px rgba(48, 72, 106, 0.6), 0 0 6px rgba(70, 100, 140, 0.32);
+    -webkit-backdrop-filter: blur(5px) saturate(1.15);
+    backdrop-filter: blur(5px) saturate(1.15);
+  }
+  .stat-track {
+    position: relative;
+    flex: 1 1 auto;
+    height: 9px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.8);
+    box-shadow: inset 0 1px 2px rgba(150, 172, 198, 0.22);
+  }
+  /* 圆角、带微光的主进度：宽度靠 CSS transition 做"伸缩"动画 */
+  .stat-fill {
+    position: absolute;
+    top: 0; left: 0; bottom: 0;
+    width: 0;
+    border-radius: 999px;
+    transition: width 0.6s cubic-bezier(0.34, 1.4, 0.64, 1),
+                background 0.45s ease,
+                box-shadow 0.45s ease;
+  }
+  .stat-fill::after {          /* 一层扫过去的高光，静态，不耗性能 */
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(
+      100deg,
+      rgba(255, 255, 255, 0) 18%,
+      rgba(255, 255, 255, 0.72) 46%,
+      rgba(255, 255, 255, 0) 74%
+    );
+    pointer-events: none;
+  }
+  .stat-val {
+    flex: 0 0 30px;
+    text-align: right;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: #a4b2c4;
+  }
+  .stat-heart {
+    flex: 0 0 10px;
+    font-size: 11px;
+    color: #ff7ba9;
+    opacity: 0;
+    transform: scale(0.6);
+    transition: opacity 0.35s ease, transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+    text-shadow: 0 0 8px rgba(255, 123, 169, 0.5);
+  }
+
+  /* 饥饿：粉 → 越满越红（饑荒警告） */
+  .stat-row[data-k="hunger"] .stat-fill {
+    background: linear-gradient(90deg, #ffd7e5 0%, #ffa3c0 100%);
+    box-shadow: 0 0 10px rgba(255, 163, 192, 0.55);
+  }
+  /* 三根条子的胶囊各带一点同色系，既统一又能一眼分辨 */
+  .stat-row[data-k="hunger"] .stat-name { background: rgba(247, 128, 168, 0.62); }
+  .stat-row[data-k="affection"] .stat-name { background: rgba(246, 104, 160, 0.64); }
+  .stat-row[data-k="valence"] .stat-name { background: rgba(104, 145, 204, 0.62); }
+  .stat-row[data-k="hunger"].is-alert .stat-name {
+    background: rgba(238, 72, 92, 0.68);
+    box-shadow: 0 1px 8px rgba(238, 72, 92, 0.4),
+                inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  }
+  .stat-row[data-k="affection"].is-full .stat-name { background: rgba(240, 88, 148, 0.7); }
+  .stat-row[data-k="valence"].is-warm .stat-name { background: rgba(232, 152, 74, 0.64); }
+  .stat-row[data-k="valence"].is-cold .stat-name { background: rgba(126, 142, 166, 0.6); }
+  .stat-row[data-k="hunger"].is-alert .stat-fill {
+    background: linear-gradient(90deg, #ffb48f 0%, #ff5f6d 100%);
+    box-shadow: 0 0 12px rgba(255, 95, 109, 0.62);
+  }
+  .stat-row[data-k="hunger"].is-alert .stat-val { color: #f26a75; }
+
+  /* 好感：粉，满了冒爱心 */
+  .stat-row[data-k="affection"] .stat-fill {
+    background: linear-gradient(90deg, #ffe2f0 0%, #ff8fbe 100%);
+    box-shadow: 0 0 10px rgba(255, 143, 190, 0.5);
+  }
+  .stat-row[data-k="affection"].is-full .stat-heart { opacity: 1; transform: scale(1); }
+  .stat-row[data-k="affection"].is-full .stat-fill {
+    box-shadow: 0 0 14px rgba(255, 123, 169, 0.7);
+  }
+
+  /* 心情：浅蓝为正常/低落，偏暖是心情好 */
+  .stat-row[data-k="valence"] .stat-fill {
+    background: linear-gradient(90deg, #d9ecff 0%, #8fd0f2 100%);
+    box-shadow: 0 0 10px rgba(143, 208, 242, 0.5);
+  }
+  .stat-row[data-k="valence"].is-warm .stat-fill {
+    background: linear-gradient(90deg, #ffe9c4 0%, #ffc36b 100%);
+    box-shadow: 0 0 12px rgba(255, 195, 107, 0.55);
+  }
+  .stat-row[data-k="valence"].is-cold .stat-fill {
+    background: linear-gradient(90deg, #dfe6ef 0%, #a8b8cc 100%);
+    box-shadow: 0 0 8px rgba(168, 184, 204, 0.5);
+  }
+
+  /* 心情是 -100~100，条子中线正好是"平静"，给个细细的刻度 */
+  .stat-row[data-k="valence"] .stat-track::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: rgba(150, 172, 198, 0.35);
+  }
+
+  /* 数据变化瞬间的"跳一下"，让伸缩看得见 */
+  .stat-row.is-bump .stat-track { animation: statBump 0.42s ease; }
+  @keyframes statBump {
+    0%   { transform: scaleY(1); }
+    40%  { transform: scaleY(1.35); }
+    100% { transform: scaleY(1); }
+  }
+
+  /* ============ 右侧：聊天区 ============ */
+  .chat-panel {
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+    border: 1px solid #eaf4ff;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .chat-head {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: linear-gradient(180deg, #fbfdff 0%, #f5faff 100%);
+  }
+
+  .chat-head h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+  }
+
+  .chat-head .hint {
+    font-size: 11.5px;
+    color: var(--text-soft);
+  }
+
+  .chat-head-left {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  /* 右上角"✕"：收起整个聊天面板，只留 Live2D */
+  .chat-close {
+    flex: 0 0 auto;
+    width: 30px; height: 30px;
+    margin-left: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid #e2effb;
+    border-radius: 50%;
+    background: #f7fbff;
+    color: #8aa6c0;
+    font: 14px/1 var(--font);
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    transition: background 0.16s ease, color 0.16s ease,
+                border-color 0.16s ease, transform 0.16s ease;
+  }
+  .chat-close:hover {
+    background: #ffe9f1;
+    border-color: #ffd0e0;
+    color: #e05d87;
+    transform: rotate(90deg);
+  }
+  .chat-close:active { transform: rotate(90deg) scale(0.92); }
+
+  /* 聊天面板收起后：面板本身 display:none，网格也收成单列满幅 */
+  .chat-panel.is-hidden { display: none; }
+
+  .app.chat-collapsed {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr;
+  }
+
+  /* 收起聊天后出现的粉色小圆点——现在它是按钮行里的一个成员，
+     不再 position:fixed，所以永远不会压在状态条的进度条上。 */
+  .chat-fab {
+    position: static;
+    flex: 0 0 auto;
+    width: 42px;
+    height: 42px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    border-radius: 50%;
+    cursor: pointer;
+    color: #fff;
+    background: linear-gradient(135deg, #ffb7cd 0%, #ff7fa8 100%);
+    box-shadow: 0 8px 18px rgba(255, 111, 156, 0.4);
+    -webkit-app-region: no-drag;
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+  }
+  .chat-fab.is-visible {
+    display: inline-flex;
+    animation: fabIn 0.26s ease both;
+  }
+  .chat-fab:hover {
+    transform: translateY(-2px) scale(1.06);
+    box-shadow: 0 12px 24px rgba(255, 111, 156, 0.5);
+  }
+  .chat-fab:active { transform: scale(0.95); }
+  .chat-fab svg { width: 24px; height: 24px; }
+  @keyframes fabIn {
+    from { opacity: 0; transform: scale(0.6); }
+    to   { opacity: 1; transform: scale(1); }
+  }
+
+  /* ============ 互动动作面板（点左下角鲸鱼球展开） ============ */
+  .action-dock {
+    position: fixed;
+    left: 14px;
+    bottom: 158px;                /* 抬到底部"状态条 + 按钮行"上面，不糊住进度条 */
+    max-height: calc(100vh - 200px);
+    overflow-y: auto;
+    z-index: 99989;
+    display: none;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 8px;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.82);
+    border: 1px solid rgba(255, 175, 200, 0.55);
+    box-shadow: 0 12px 28px rgba(255, 111, 156, 0.22), 0 2px 6px rgba(120, 140, 170, 0.12);
+    backdrop-filter: blur(8px);
+    -webkit-app-region: no-drag;
+    transform-origin: bottom left;
+  }
+  .action-dock.is-open {
+    display: flex;
+    animation: dockIn 0.2s ease both;
+  }
+  @keyframes dockIn {
+    from { opacity: 0; transform: scale(0.86) translateY(10px); }
+    to   { opacity: 1; transform: scale(1) translateY(0); }
+  }
+
+  .action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 96px;
+    padding: 7px 11px 7px 9px;
+    border: 1px solid #ffe0ea;
+    border-radius: 999px;
+    background: #fff;
+    color: #4a6b88;
+    font: 12.5px/1 var(--font);
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+  }
+  .action-btn .ico {
+    width: 20px; height: 20px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 50%;
+    background: #fff1f6;
+    color: #ef6d99;
+    font-size: 11px;
+  }
+  .action-btn:hover { background: #fff6fa; border-color: #ffc3d8; transform: translateX(2px); }
+  .action-btn:active { transform: scale(0.96); }
+  .action-btn:disabled { opacity: 0.45; cursor: default; transform: none; }
+
+  .action-btn.is-talk { background: linear-gradient(135deg, #ffb7cd, #ff7fa8); border-color: transparent; color: #fff; }
+  .action-btn.is-talk .ico { background: rgba(255, 255, 255, 0.28); color: #fff; }
+  .action-btn.is-talk:hover { filter: brightness(1.04); transform: translateX(0); }
+
+  .action-dock .dock-split { height: 1px; background: #ffe3ee; margin: 1px 2px; }
+
+  /* ============ 表情面板：全量表情（大鲸鱼 24 个 / 小鲸鱼 45 个）============
+     折叠弹出式，跟动作面板同一个位置；两者互斥（开一个就关另一个），
+     2 列小胶囊 + 内部滚动，最高 58vh，不占常驻空间。 */
+  .expr-dock {
+    position: fixed;
+    left: 14px;
+    bottom: 158px;
+    width: min(252px, calc(100vw - 28px));
+    max-height: min(52vh, 420px);
+    z-index: 99990;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 10px 11px;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(255, 175, 200, 0.55);
+    box-shadow: 0 12px 28px rgba(255, 111, 156, 0.22), 0 2px 6px rgba(120, 140, 170, 0.12);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    -webkit-app-region: no-drag;
+    transform-origin: bottom left;
+  }
+  .expr-dock.is-open { display: flex; animation: dockIn 0.2s ease both; }
+
+  .expr-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px;
+  }
+  .expr-title {
+    font: 700 12px/1 var(--font);
+    color: #5b7a96;
+    letter-spacing: 0.4px;
+  }
+  .expr-title b { color: #ef6d99; font-weight: 800; }
+  .expr-clear {
+    flex: 0 0 auto;
+    padding: 5px 10px;
+    font: 11px/1 var(--font);
+    color: #ef6d99;
+    background: #fff4f8;
+    border: 1px solid #ffd9e6;
+    border-radius: 999px;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+  }
+  .expr-clear:hover { background: #ffeaf3; }
+
+  .expr-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: min-content;     /* 不加这句，行会被压到 10px 把字切掉 */
+    align-content: start;
+    gap: 6px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1px 2px 2px;
+  }
+  .expr-grid::-webkit-scrollbar { width: 6px; }
+  .expr-grid::-webkit-scrollbar-thumb { background: #ffd2e2; border-radius: 999px; }
+
+  .expr-chip {
+    display: block;
+    width: 100%;
+    padding: 5px 8px;
+    font: 11px/1.2 var(--font);
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #4a6b88;
+    background: #fff;
+    border: 1px solid #ffe0ea;
+    border-radius: 999px;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+  }
+  .expr-chip:hover { background: #fff6fa; border-color: #ffc3d8; transform: translateY(-1px); }
+  .expr-chip:active { transform: scale(0.97); }
+  .expr-chip.is-active {
+    background: linear-gradient(135deg, #ffb7cd, #ff7fa8);
+    border-color: transparent;
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(255, 127, 168, 0.36);
+  }
+  .expr-chip.is-empty { opacity: 0.6; cursor: default; }
+
+  /* 缩放提示：滚轮时右侧飘一下百分比 */
+  .zoom-toast {
+    position: fixed;
+    right: 14px;
+    bottom: 74px;
+    z-index: 99993;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(30, 41, 59, 0.78);
+    color: #fff;
+    font: 12px/1.2 var(--font);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s ease;
+  }
+  .zoom-toast.is-on { opacity: 1; }
+
+  #chat-log {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 20px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    scroll-behavior: smooth;
+    background:
+      radial-gradient(circle at 88% 8%, #ffeaf3 0%, transparent 45%),
+      radial-gradient(circle at 8% 92%, #e9f5ff 0%, transparent 50%);
+  }
+
+  #chat-log::-webkit-scrollbar { width: 8px; }
+  #chat-log::-webkit-scrollbar-track { background: transparent; }
+  #chat-log::-webkit-scrollbar-thumb {
+    background: #d6e8f8;
+    border-radius: 999px;
+  }
+  #chat-log::-webkit-scrollbar-thumb:hover { background: #c2dcf2; }
+
+  /* 消息行 */
+  .msg {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    animation: msgIn 0.28s ease both;
+    max-width: 100%;
+  }
+  @keyframes msgIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  .msg.user { flex-direction: row-reverse; }
+
+  .avatar {
+    flex: 0 0 auto;
+    width: 34px; height: 34px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: #fff;
+    box-shadow: 0 4px 10px rgba(120, 170, 220, 0.24);
+  }
+  .avatar.pet  { background: linear-gradient(135deg, #a9d9ff, #7fbdf0); }
+  .avatar.user { background: linear-gradient(135deg, #ffc6d8, #ff9db9); }
+
+  .bubble {
+    position: relative;
+    max-width: min(76%, 560px);
+    padding: 11px 15px;
+    font-size: 13.5px;
+    line-height: 1.72;
+    border-radius: 18px;
+    word-break: break-word;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .bubble.pet {
+    background: #f4faff;
+    color: #35506b;
+    border: 1px solid #e3f1fd;
+    border-bottom-left-radius: 6px;
+    box-shadow: 0 4px 12px rgba(120, 170, 220, 0.1);
+  }
+
+  .bubble.user {
+    background: linear-gradient(135deg, #7cbdf6 0%, #5aa5e8 100%);
+    color: #fff;
+    border-bottom-right-radius: 6px;
+    box-shadow: 0 6px 16px rgba(90, 165, 232, 0.3);
+  }
+
+  /* 系统提示（居中胶囊） */
+  .sys {
+    align-self: center;
+    max-width: 88%;
+    padding: 7px 14px;
+    font-size: 12px;
+    line-height: 1.6;
+    text-align: center;
+    color: #6b8095;
+    background: #f2f8fe;
+    border: 1px solid #e2effb;
+    border-radius: 999px;
+  }
+  .sys.err {
+    color: #b1566c;
+    background: #fff3f6;
+    border-color: #ffdbe4;
+  }
+
+  /* 打字指示器 */
+  .typing {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    padding: 13px 16px;
+  }
+  .typing i {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: #a8c9e6;
+    animation: dotJump 1.1s infinite;
+  }
+  .typing i:nth-child(2) { animation-delay: 0.18s; }
+  .typing i:nth-child(3) { animation-delay: 0.36s; }
+  @keyframes dotJump {
+    0%, 60%, 100% { transform: translateY(0); opacity: 0.55; }
+    30%           { transform: translateY(-5px); opacity: 1; }
+  }
+
+  /* ============ 输入区 ============ */
+  .composer {
+    border-top: 1px solid var(--line);
+    padding: 14px 16px;
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    background: linear-gradient(180deg, #f8fcff 0%, #ffffff 100%);
+  }
+
+  #chat-input {
+    flex: 1;
+    min-height: 44px;
+    max-height: 108px;
+    padding: 12px 16px;
+    font-family: inherit;
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: var(--text);
+    background: #f4faff;
+    border: 1.5px solid #e0effc;
+    border-radius: 18px;
+    outline: none;
+    resize: none;
+    overflow-y: auto;
+    transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+  }
+  #chat-input::placeholder { color: #a9bdd2; }
+  #chat-input:focus {
+    background: #ffffff;
+    border-color: #a9d4f7;
+    box-shadow: 0 0 0 4px rgba(111, 180, 245, 0.16);
+  }
+
+  .send-btn {
+    flex: 0 0 auto;
+    width: 46px; height: 46px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: 50%;
+    cursor: pointer;
+    color: #fff;
+    background: linear-gradient(135deg, #7cc2f8 0%, var(--primary-deep) 100%);
+    box-shadow: 0 8px 18px rgba(74, 151, 224, 0.34);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+  }
+  .send-btn:hover  { transform: translateY(-2px); box-shadow: 0 12px 22px rgba(74, 151, 224, 0.42); }
+  .send-btn:active { transform: translateY(0) scale(0.95); }
+  .send-btn:disabled { cursor: not-allowed; filter: grayscale(0.3); opacity: 0.75; transform: none; }
+
+  .send-btn svg { width: 20px; height: 20px; }
+
+  /* ============ 响应式 ============ */
+  @media (max-width: 860px) {
+    body { padding: 12px; }
+    .app {
+      grid-template-columns: 1fr;
+      /* 上半给小窝：画布 + 状态条 + 按钮行要排得下，至少 300px 高 */
+      grid-template-rows: minmax(300px, 44%) 1fr;
+      height: 100%;
+      gap: 12px;
+    }
+    /* 聊天收起后只剩一行，桌宠区拿满整屏 */
+    .app.chat-collapsed {
+      grid-template-rows: 1fr;
+      gap: 0;
+    }
+    #live2d-container { min-height: 120px; }
+    .ghost { width: 104px; height: 104px; }
+    .feed-btn { min-width: 140px; padding: 10px 20px; }
+  }
+</style>
+</head>
+<body>
+  <div class="app">
+    <!-- ================= 左侧：Live2D +（状态条 / 按钮）================= -->
+    <!-- 顺序固定：画布 → 状态面板 → 按钮行。画布 flex:1 + overflow:hidden，
+         模型再大也只会在自己的框里缩放，绝不会压到下面的状态条和按钮。 -->
+    <aside class="pet-panel">
+      <div class="panel-head">
+        <div class="panel-title"><span class="spark"></span>桌宠 · 小窝</div>
+        <div class="status"><span class="dot"></span>在线</div>
+      </div>
+
+      <!-- 人格来源小字：有 PERSONA_LOAD.txt 就显示文件名，没有就写"内置默认人设"。
+           纯粹是提示用户"去哪改"，不参与任何逻辑；Electron 下也不隐藏。 -->
+      <div class="persona-hint" id="persona-hint"
+           title="改人设：编辑项目根目录下的 PERSONA_LOAD.txt">人格：读取中…</div>
+
+      <div class="live2d-wrap">
+        <!-- Live2D 模型挂载点：id 保持不变，后续 init 时把 canvas 追加到这里 -->
+        <div id="live2d-container" aria-label="Live2D 模型区域">
+          <!-- 动作特效层：爱心 / 气泡 / 💢 都塞这里，纯 CSS 动画，2 秒后自动删 -->
+          <div class="fx-layer" id="fx-layer"></div>
+          <div class="placeholder" id="live2d-placeholder">
+            <div class="ghost">
+              <span class="eye left"></span>
+              <span class="eye right"></span>
+              <span class="blush left"></span>
+              <span class="blush right"></span>
+              <span class="mouth"></span>
+            </div>
+            <div class="placeholder-text">Live2D 模型位</div>
+            <div class="wake-card" id="wake-card">
+              <span class="wake-dots"><i></i><i></i><i></i></span>
+              <span id="wake-text">正在唤醒鲸娘…</span>
+              <span class="wake-bar"><span></span></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- ↓↓↓ 底部固定一条：状态面板在上，按钮行在下 ↓↓↓ -->
+        <div class="pet-bottom" id="pet-bottom">
+          <!-- 状态面板：饥饿度 / 好感度 / 心情值（每 3 秒从 /api/state 拉一次） -->
+          <div class="stat-panel" id="stat-panel" aria-label="鲸娘状态">
+            <div class="stat-row" data-k="hunger">
+              <span class="stat-name">饥饿</span>
+              <span class="stat-track"><span class="stat-fill"></span></span>
+              <span class="stat-val">--</span>
+            </div>
+            <div class="stat-row" data-k="affection">
+              <span class="stat-name">好感</span>
+              <span class="stat-track"><span class="stat-fill"></span></span>
+              <span class="stat-val">--</span>
+              <span class="stat-heart" aria-hidden="true">♥</span>
+            </div>
+            <div class="stat-row" data-k="valence">
+              <span class="stat-name">心情</span>
+              <span class="stat-track"><span class="stat-fill"></span></span>
+              <span class="stat-val">--</span>
+            </div>
+          </div>
+
+          <!-- 按钮行：喂饭 / 一键变身 / ✥ 拖动把手 / 粉色小圆点（叫回聊天） -->
+          <div class="btn-row">
+            <button type="button" id="feed-btn" class="feed-btn">喂饭</button>
+            <button type="button" id="switch-btn" class="feed-btn switch-btn">一键变身</button>
+            <!-- 永远可见的拖拽把手：按住它拖窗口（class pet-drag-zone 被 preload 认作拖拽区） -->
+            <div class="drag-pill pet-drag-zone" id="drag-pill" role="button" tabindex="0"
+                 title="按住这里拖动整个窗口（也可以按住模型身体拖）">✥ 拖动</div>
+            <!-- 聊天收起后出现的粉色小圆点：固定在按钮行里，绝不压状态条 -->
+            <button type="button" class="chat-fab" id="chat-fab"
+                    aria-label="打开聊天面板" title="点我聊天">
+              <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <path d="M15.8 9.2c4.1 0 7.4 2.6 7.4 5.8v3.4c0 3.1-3.3 5.6-7.4 5.6s-7.4-2.5-7.4-5.6v-3.4c0-3.2 3.3-5.8 7.4-5.8z"
+                      fill="currentColor"/>
+                <path d="M23.1 12.5c2.2 0 4 1.2 4 2.7s-1.8 2.7-4 2.7" fill="currentColor"/>
+                <circle cx="12.3" cy="13.5" r="1.5" fill="#fff"/>
+                <path d="M14.6 19.5c1.3.9 2.9.9 4.2 0" stroke="#fff" stroke-width="1.3"
+                      stroke-linecap="round" fill="none"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ================= 右侧：聊天 ================= -->
+    <section class="chat-panel" id="chat-panel">
+      <div class="chat-head">
+        <div class="chat-head-left">
+          <h2>聊天</h2>
+          <span class="hint">Enter 发送 · Shift + Enter 换行</span>
+        </div>
+        <button type="button" class="chat-close" id="chat-close"
+                aria-label="收起聊天面板" title="收起聊天，只留鲸娘">✕</button>
+      </div>
+
+      <div id="chat-log" role="log" aria-live="polite"></div>
+
+      <form class="composer" id="chat-form" autocomplete="off">
+        <textarea id="chat-input" rows="1" placeholder="和我说点什么吧～" aria-label="聊天输入框"></textarea>
+        <button type="submit" id="send-btn" class="send-btn" aria-label="发送">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 2 11 13" />
+            <path d="M22 2 15 22 11 13 2 9z" />
+          </svg>
+        </button>
+      </form>
+    </section>
+  </div>
+
+  <!-- 点开鲸鱼球后浮出的互动面板（按钮由 JS 按当前模型动态生成） -->
+  <div class="action-dock" id="action-dock" aria-label="互动动作面板"></div>
+
+  <!-- 全量表情面板：胶囊按钮由 JS 从模型 settings.expressions 动态生成（大鲸鱼 24 个），
+       跟动作面板同一个位置、互斥显示，点一下立刻切表情 -->
+  <div class="expr-dock" id="expr-dock" aria-label="表情面板" role="dialog">
+    <div class="expr-head">
+      <div class="expr-title">表情 · <b id="expr-count">0</b></div>
+      <button type="button" class="expr-clear" id="expr-clear" title="把表情复位（回到默认脸）">复位</button>
+    </div>
+    <div class="expr-grid" id="expr-grid"></div>
+  </div>
+
+  <!-- 滚轮缩放时飘一下的百分比提示 -->
+  <div class="zoom-toast" id="zoom-toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---------- 常量：严格使用约定的接口路径与字段 ---------- */
+  const API_CHAT = "/api/chat";
+  const API_FEED = "/api/feed";
+
+  /* ---------- DOM ---------- */
+  const log        = document.getElementById("chat-log");
+  const form       = document.getElementById("chat-form");
+  const input      = document.getElementById("chat-input");
+  const sendBtn    = document.getElementById("send-btn");
+  const feedBtn    = document.getElementById("feed-btn");
+  const live2dBox  = document.getElementById("live2d-container");
+  const placeholder= document.getElementById("live2d-placeholder");
+  const chatPanel  = document.getElementById("chat-panel");
+  const chatClose  = document.getElementById("chat-close");
+  const chatFab    = document.getElementById("chat-fab");
+  const appBox     = document.querySelector(".app");
+
+  let chatPending = false;
+  let feedPending = false;
+
+  /* ==================================================================
+     状态面板：饥饿度 / 好感度 / 心情值
+     ------------------------------------------------------------------
+     · 定时读 GET /api/state（后端只读接口，内部就一句 state_manager.get_state()）
+     · 聊天 / 喂饭成功后，直接用响应里的 mood 立刻刷一帧，再等下一次轮询对齐
+     · 数值量纲不固定（0~1 / 0~10 / 0~100 都可能），统一折算成百分比再画
+     ================================================================== */
+  const API_STATE = "/api/state";
+  const STAT_POLL_MS = 3000;
+
+  const statPanel = document.getElementById("stat-panel");
+  const statRows = {};
+
+  ["hunger", "affection", "valence"].forEach(function (key) {
+    const row = document.querySelector('.stat-row[data-k="' + key + '"]');
+    if (!row) return;
+    statRows[key] = {
+      row: row,
+      fill: row.querySelector(".stat-fill"),
+      val: row.querySelector(".stat-val")
+    };
+  });
+
+  /* 取值范围照 README / 状态机契约来，不做量纲猜测：
+       饥饿 hunger    0 ~ 100（越高越饿）
+       好感 affection 0 ~ 100
+       心情 valence  -100 ~ 100（负=生气/委屈/吃醋，0=平静，正=开心） */
+  const STAT_RANGE = {
+    hunger: [0, 100],
+    affection: [0, 100],
+    valence: [-100, 100]
+  };
+
+  function toPercent(key, raw) {
+    const n = Number(raw);
+    if (!isFinite(n)) return null;
+    const r = STAT_RANGE[key];
+    if (!r) return null;
+    const p = ((n - r[0]) / (r[1] - r[0])) * 100;
+    return Math.max(0, Math.min(100, Math.round(p)));
+  }
+
+  function bumpRow(row) {
+    row.classList.remove("is-bump");
+    void row.offsetWidth;                    /* 强制回流，动画才能重新播 */
+    row.classList.add("is-bump");
+    setTimeout(function () { row.classList.remove("is-bump"); }, 480);
+  }
+
+  function paint(key, percent, text) {
+    const el = statRows[key];
+    if (!el || percent === null) return;
+    if (el.fill.style.width !== percent + "%") {
+      el.fill.style.width = percent + "%";
+      bumpRow(el.row);
+    }
+    if (text !== undefined && el.val.textContent !== text) el.val.textContent = text;
+  }
+
+  /* 把一份 mood 字典刷到面板上；返回是否真的更新了东西 */
+  function applyMood(mood) {
+    if (!mood || typeof mood !== "object") return false;
+    let touched = false;
+
+    const h = toPercent("hunger", mood.hunger);
+    if (h !== null && statRows.hunger) {
+      paint("hunger", h, h + "%");
+      statRows.hunger.row.classList.toggle("is-alert", h >= 80);   // 越满越红
+      touched = true;
+    }
+
+    const a = toPercent("affection", mood.affection);
+    if (a !== null && statRows.affection) {
+      paint("affection", a, a + "%");
+      statRows.affection.row.classList.toggle("is-full", a >= 95); // 满了冒爱心
+      touched = true;
+    }
+
+    const vRaw = Number(mood.valence);
+    const v = toPercent("valence", mood.valence);
+    if (v !== null && statRows.valence) {
+      const sign = vRaw > 0 ? "+" : "";
+      paint("valence", v, sign + Math.round(vRaw));                // 心情直接显示正负原值
+      statRows.valence.row.classList.toggle("is-warm", vRaw >= 20);
+      statRows.valence.row.classList.toggle("is-cold", vRaw <= -10);
+      touched = true;
+    }
+
+    if (touched && statPanel) statPanel.classList.remove("is-unknown");
+    return touched;
+  }
+
+  let statFailing = false;
+
+  async function pullState() {
+    if (document.hidden) return;
+    try {
+      const res = await fetch(API_STATE, { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const json = await res.json();
+      const mood = (json && (json.mood || json.state)) || null;
+      if (!mood) throw new Error("返回里没有 mood");
+      applyMood(mood);
+      statFailing = false;
+    } catch (err) {
+      /* 接口还没通（例如后端没重启）：面板变淡显示 "—"，不往聊天里塞报错，
+         聊天/喂饭成功时仍会用响应里的 mood 先把条子画出来。 */
+      if (!statFailing) {
+        statFailing = true;
+        if (statPanel) {
+          statPanel.classList.add("is-unknown");
+          statPanel.title = "还没读到状态接口（" + API_STATE + "）：" + err.message;
+        }
+        Object.keys(statRows).forEach(function (k) {
+          if (statRows[k].val.textContent === "--") statRows[k].val.textContent = "—";
+        });
+      }
+    }
+  }
+
+  window.petRefreshState = pullState;
+  window.petApplyMood = applyMood;        // 调试/自检用：控制台可手动灌一组数值
+
+  /* 后台定时轮询：切到后台就停，切回来立刻补一帧 */
+  setInterval(pullState, STAT_POLL_MS);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) pullState();
+  });
+  pullState();
+
+  /* ---------- 聊天面板显隐：收起后只留 Live2D + 左下角小鲸鱼 ---------- */
+  let chatVisible = true;
+
+  function setChatVisible(visible, focusInput) {
+    chatVisible = !!visible;
+
+    if (chatPanel) {
+      chatPanel.classList.toggle("is-hidden", !chatVisible);
+      chatPanel.setAttribute("aria-hidden", chatVisible ? "false" : "true");
+    }
+    if (appBox) appBox.classList.toggle("chat-collapsed", !chatVisible);
+    if (chatFab) {
+      chatFab.classList.toggle("is-visible", !chatVisible);
+      chatFab.setAttribute("aria-hidden", chatVisible ? "true" : "false");
+    }
+    if (!chatVisible && window.petCloseDock) window.petCloseDock();   // 收起聊天顺手收起动作面板
+
+    /* 网格从两列收成一列，模型容器尺寸跟着变：ResizeObserver 一般会自己触发，
+       这里再补一次 resize，保证模型立刻重新贴合（不然会停在旧位置/旧大小） */
+    window.requestAnimationFrame(function () {
+      window.dispatchEvent(new Event("resize"));
+      if (focusInput && input) input.focus();
+    });
+
+    try { localStorage.setItem("pet.chatVisible", chatVisible ? "1" : "0"); } catch (e) {}
+  }
+
+  if (chatClose) chatClose.addEventListener("click", function () { setChatVisible(false); });
+  if (chatFab) {
+    // 鲸鱼球：先把互动面板叫出来（面板第一项就是"回到聊天"），再点收起
+    chatFab.addEventListener("click", function () {
+      if (window.petToggleDock) window.petToggleDock();
+    });
+  }
+
+  /* 上次收起了就保持收起（Electron 关掉再开不用每次手动点） */
+  try {
+    if (localStorage.getItem("pet.chatVisible") === "0") setChatVisible(false);
+  } catch (e) {}
+
+
+  /* 动作面板/缩放都在第二段 script（Live2D 那半边）里实现，
+     这里只把聊天面板的开关暴露出去，供它调用。 */
+  window.petSetChatVisible = setChatVisible;
+  window.petIsChatVisible  = function () { return chatVisible; };
+
+
+
+  /* ---------- 工具：转义，避免把后端文本当 HTML 渲染 ---------- */
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function scrollToBottom() {
+    log.scrollTop = log.scrollHeight;
+  }
+
+  /* ---------- 渲染：普通消息气泡 ---------- */
+  function addMessage(role, text) {
+    const row = document.createElement("div");
+    row.className = "msg " + role;
+
+    const avatar = document.createElement("div");
+    avatar.className = "avatar " + role;
+    avatar.textContent = role === "pet" ? "宠" : "我";
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble " + role;
+    bubble.innerHTML = escapeHtml(text);
+
+    row.appendChild(avatar);
+    row.appendChild(bubble);
+    log.appendChild(row);
+    scrollToBottom();
+    return row;
+  }
+
+  /* ---------- 渲染：居中的系统提示 ---------- */
+  function addSystem(text, isError) {
+    const el = document.createElement("div");
+    el.className = "sys" + (isError ? " err" : "");
+    el.textContent = text;
+    log.appendChild(el);
+    scrollToBottom();
+    return el;
+  }
+
+  /* ---------- 渲染：等待回复的三个点 ---------- */
+  function addTyping() {
+    const row = document.createElement("div");
+    row.className = "msg pet";
+
+    const avatar = document.createElement("div");
+    avatar.className = "avatar pet";
+    avatar.textContent = "宠";
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble pet typing";
+    bubble.innerHTML = "<i></i><i></i><i></i>";
+
+    row.appendChild(avatar);
+    row.appendChild(bubble);
+    log.appendChild(row);
+    scrollToBottom();
+    return row;
+  }
+
+  /* ---------- 统一 POST：JSON 进，JSON / 纯文本都能吃 ---------- */
+  async function postJSON(url, payload, timeoutMs) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl && timeoutMs ? setTimeout(function () { ctrl.abort(); }, timeoutMs) : null;
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+
+      if (!res.ok) {
+        const raw = await res.text().catch(() => "");
+        throw new Error("HTTP " + res.status + (raw ? "：" + raw.slice(0, 200) : ""));
+      }
+
+      const ctype = res.headers.get("content-type") || "";
+      if (ctype.includes("application/json")) return await res.json();
+
+      const text = await res.text();
+      if (!text) return "";
+      try { return JSON.parse(text); } catch (_) { return text; }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /* 把异常翻译成人话：断网/超时/后端挂了，别丢一串英文给主人 */
+  function friendlyError(err) {
+    const msg = String((err && err.message) || err || "");
+    if (/abort/i.test(msg)) return "本鲸娘等太久啦，脑子有点转不过来……再试一次？";
+    if (/failed to fetch|networkerror|load failed|ecconnrefused|fetch failed/i.test(msg)) {
+      return "本鲸娘脑子进水了，连不上网。检查下网络、或者后端还开着没？";
+    }
+    if (/^HTTP 5/.test(msg)) return "本鲸娘这边出错了（后端 5xx），稍后再试试：" + msg.slice(0, 120);
+    if (/^HTTP 4/.test(msg)) return "这条消息后端没收下：" + msg.slice(0, 120);
+    return msg || "出了点问题，再试一次？";
+  }
+
+  /* ---------- 取回复内容：后端字段名不确定时按常见键依次兜底 ---------- */
+  function pickReply(data) {
+    if (data === null || data === undefined) return "";
+    if (typeof data === "string") return data;
+    if (typeof data === "number" || typeof data === "boolean") return String(data);
+
+    const keys = ["reply", "text", "message", "content", "response", "answer", "output"];
+    for (const key of keys) {
+      const val = data[key];
+      if (typeof val === "string" && val.trim()) return val;
+    }
+    // 兼容 { data: { reply: "..." } } 这类包一层的情况
+    if (data.data && typeof data.data === "object") {
+      for (const key of keys) {
+        const val = data.data[key];
+        if (typeof val === "string" && val.trim()) return val;
+      }
+    }
+    // 兜底：整段 JSON 展示，方便你排查字段
+    try { return JSON.stringify(data); } catch (_) { return ""; }
+  }
+
+  /* ---------- 输入框：自适应高度 ---------- */
+  function autoGrow() {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 108) + "px";
+  }
+
+  /* ---------- 发送消息 ---------- */
+  async function sendMessage() {
+    if (chatPending) return;
+
+    const text = input.value.trim();
+    if (!text) {
+      input.focus();
+      return;
+    }
+
+    addMessage("user", text);
+    input.value = "";
+    autoGrow();
+
+    chatPending = true;
+    sendBtn.disabled = true;
+
+    const typing = addTyping();
+
+    try {
+      // 60 秒还没回过神就算超时：别让输入框一直转圈
+      const data = await postJSON(API_CHAT, { text: text }, 60000);
+      const reply = pickReply(data);
+      typing.remove();
+      addMessage("pet", reply || "（它歪了歪头，好像没听懂）");
+      playEmotionFromBackend(data);          // ← 情绪/动作联动
+      applyMood(data && data.mood);          // ← 状态条立刻动一下，不用等下次轮询
+    } catch (err) {
+      typing.remove();
+      addSystem(friendlyError(err), true);
+    } finally {
+      chatPending = false;
+      sendBtn.disabled = false;
+      input.focus();
+    }
+  }
+
+  /* ---------- 情绪联动：把后端返回的 emotion / action 交给模型 ---------- */
+  function playEmotionFromBackend(data) {
+    if (!data || typeof data !== "object") return;
+    if (typeof window.petPlayEmotion !== "function") return;   // 模型脚本还没就绪
+
+    const emotion = typeof data.emotion === "string" ? data.emotion : "";
+    const action = typeof data.action === "string" ? data.action : "";
+    window.petPlayEmotion(emotion, action);
+  }
+
+  /* ---------- 喂饭 ---------- */
+  function spawnHearts() {
+    for (let i = 0; i < 5; i++) {
+      const heart = document.createElement("span");
+      heart.className = "heart";
+      heart.textContent = "♥";
+      heart.style.left = 30 + Math.random() * 40 + "%";
+      heart.style.bottom = 26 + Math.random() * 22 + "%";
+      heart.style.animationDelay = i * 0.08 + "s";
+      live2dBox.appendChild(heart);
+      heart.addEventListener("animationend", () => heart.remove());
+    }
+  }
+
+  async function feed() {
+    if (feedPending) return;
+    feedPending = true;
+    feedBtn.disabled = true;
+
+    // 乐观 UI：点下去立刻吃（本地播动作 + 冒心），后端慢也完全不卡手感
+    live2dBox.classList.remove("is-feeding");
+    void live2dBox.offsetWidth; /* 重置动画 */
+    live2dBox.classList.add("is-feeding");
+    spawnHearts();
+    try {
+      if (typeof window.petFeed === "function") {
+        window.petFeed();                       // 立刻出蛋包饭，不等 /api/feed
+      } else if (typeof window.petPlayEmotion === "function") {
+        window.petPlayEmotion("hungry", "eat");
+      }
+    } catch (e) { /* 模型没就绪就先只冒心 */ }
+
+    try {
+      const data = await postJSON(API_FEED, {}, 20000);
+      const reply = pickReply(data);
+
+      addSystem(reply || "喂饭成功，它吃得很香～");
+      applyMood(data && data.mood);          // ← 吃饱了 hunger 掉、affection 涨，条子当场缩
+    } catch (err) {
+      addSystem("喂饭没成功：" + friendlyError(err), true);
+    } finally {
+      feedPending = false;
+      feedBtn.disabled = false;
+    }
+  }
+
+  /* ---------- 事件绑定 ---------- */
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    sendMessage();
+  });
+
+  input.addEventListener("input", autoGrow);
+
+  input.addEventListener("keydown", function (e) {
+    // 中文输入法组合状态下回车不发送
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  feedBtn.addEventListener("click", feed);
+
+  /* ---------- 占位图由下面的 Live2D 脚本掌管 ----------
+     原来这里用 MutationObserver 监听 canvas 插入就隐藏占位图，
+     现在 canvas 是 PIXI 一开始就建好的（模型还在下载），
+     那样会提前把"等待加载中"的占位图收起来，所以交给模型 onload 后再隐藏。 */
+
+  /* ---------- 开场白 ---------- */
+  addSystem("桌宠已就位，随便聊两句吧～");
+  addMessage("pet", "你好呀～ 我一直在这里等你。");
+  input.focus();
+
+  /* ---------- 运行模式自检：每 15 秒跟后端对一次状态 ----------
+     不是"打开页面时查一次"就完事：先开页面、后填 Key 重启服务的情况下，
+     旧提示会一直挂在屏幕上，看着像没生效。轮询一次就自己纠正了。 */
+  (function watchMode() {
+    let note = null;
+
+    function show(text) {
+      if (!note) {
+        note = document.createElement("div");
+        note.className = "sys";
+        log.insertBefore(note, log.firstChild);
+      }
+      note.textContent = text;
+      note.style.display = "";
+    }
+
+    function hide() {
+      if (note) note.style.display = "none";
+    }
+
+    async function tick() {
+      try {
+        const res = await fetch("/api/status", { cache: "no-store" });
+        if (!res.ok) return;
+        const info = await res.json();
+        if (info.llm_mode === "real") {
+          hide();
+        } else {
+          show("⚠ Mock 兜底模式：" + (info.llm_hint || "没读到 LLM_API_KEY")
+            + "　填好 .env 保存即可（15 秒内自动重载，不用重启）。");
+        }
+        // 人格来源小字：告诉用户"她现在这样子是哪来的"，改人设就知道去动哪个文件
+        var hint = document.getElementById("persona-hint");
+        if (hint && info.persona) {
+          var p = info.persona;
+          hint.textContent = p.custom
+            ? "人格：" + p.file
+            : "人格：内置默认（复制 PERSONA_LOAD.example.txt 改名即可自定义）";
+          hint.title = p.custom
+            ? "当前人格由项目根目录的 " + p.file + " 驱动，改完保存刷新即生效"
+            : "当前用内置默认人设；新建 PERSONA_LOAD.txt 就会自动接管";
+        }
+      } catch (_) {
+        /* 后端没起来时不打扰用户，发消息时本身会有错误提示 */
+      }
+    }
+
+    tick();
+    setInterval(tick, 15000);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) tick();
+    });
+  })();
+})();
+</script>
+
+<script>
+/* ============================================================
+   Live2D 渲染：依赖自加载 → 模型加载 → 情绪/动作联动
+   ------------------------------------------------------------
+   · 加载顺序固定：Cubism Core（内核）→ PIXI v6 → pixi-live2d-display 0.4
+     —— 插件 0.4.x 只兼容 PIXI v6，换 v7 会直接报错，所以版本写死。
+   · 每个依赖都给多个镜像，前一个失败自动换下一个，不用手改地址。
+   · 对外只暴露一个 window.petPlayEmotion(emotion, action)：
+     模型还没就绪时调用会先记下，加载完立刻补播。
+   · 这一段和聊天逻辑互相独立：删掉它，聊天照常工作。
+   ============================================================ */
+(function () {
+  "use strict";
+
+  var container   = document.getElementById("live2d-container");
+  var placeholder = document.getElementById("live2d-placeholder");
+  var switchBtn   = document.getElementById("switch-btn");
+
+  /* ---------- 镜像与版本：想换源改这里（顺序 = 优先级） ----------
+     第一位都是本项目自带的本地副本（static/vendor），断网也能开；
+     后面几个 CDN 只是本地文件缺失时的兜底。 */
+  var SRC_CORE = [
+    "/static/vendor/live2dcubismcore.min.js",
+    "https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js",
+    "https://fastly.jsdelivr.net/npm/live2dcubismcore@1.0.0/live2dcubismcore.min.js"
+  ];
+  var SRC_PIXI = [
+    "/static/vendor/pixi.min.js",
+    "https://fastly.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js",
+    "https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js",
+    "https://unpkg.com/pixi.js@6.5.10/dist/browser/pixi.min.js"
+  ];
+  var SRC_PLUGIN = [
+    "/static/vendor/cubism4.min.js",
+    "https://fastly.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js",
+    "https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js",
+    "https://unpkg.com/pixi-live2d-display@0.4.0/dist/cubism4.min.js"
+  ];
+  /* ---------- 换模型：只改下面这两行 ----------
+     · 把模型文件夹整个放进 static/models/<目录名>/
+       （文件夹里要有 .model3.json，和它引用的 .moc3 / 贴图 / 动作 / 表情）
+     · MODEL_DIR 写目录名，MODEL_FILE 写那个 .model3.json 的文件名
+     · 临时看别的模型不用改代码：地址栏加 ?model=目录名/文件名.model3.json
+       例：http://127.0.0.1:8080/?model=shizuku/shizuku.model3.json
+     · 写完按 F5；模型资源全部由本机提供，断网也能出画面 */
+  var MODEL_DIR = "whale_DS";                       // DS鲸鱼娘（鼠控版）
+  var MODEL_FILE = "c_0120.model3.json";
+
+  var MODEL_QUERY = new URLSearchParams(location.search).get("model");
+  /* 每次打开页面给 model3.json 带一个版本号：浏览器会把 model3 缓存住，
+     改了动作文件后刷新还是旧的（连 304 都不问），带 ?v= 才拿得到新内容。
+     moc3 / 贴图 / 动作文件都是相对路径，不受影响，照旧走缓存。 */
+  var MODEL_VERSION = String(Date.now());
+
+  var MODEL_URL = MODEL_QUERY
+    ? (/^(https?:)?\/\//.test(MODEL_QUERY) ? MODEL_QUERY
+       : "/static/models/" + MODEL_QUERY.replace(/^\/+/, "") + "?v=" + MODEL_VERSION)
+    : "/static/models/" + MODEL_DIR + "/" + MODEL_FILE + "?v=" + MODEL_VERSION;
+
+  /* 默认的 haru 额外留两个 CDN 兜底（本地文件被误删时不至于白屏）；
+     换成自己的模型后只认本地，地址错了会直接报错，不会偷偷换回 haru。 */
+  var MODELS = (MODEL_QUERY || MODEL_DIR !== "haru") ? [MODEL_URL] : [
+    MODEL_URL,
+    "https://fastly.jsdelivr.net/gh/guansss/pixi-live2d-display@master/test/assets/haru/haru_greeter_t03.model3.json",
+    "https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display@master/test/assets/haru/haru_greeter_t03.model3.json"
+  ];
+
+  /* ---------- 情绪 → 表情 ----------
+     名字全部取自 static/models/whale_DS/c_0120.model3.json 里 Expressions 的 Name，
+     也就是 DS鲸鱼娘 这个包自带的 .exp3.json 文件名（和包里的 按键表.txt 对得上：
+       兴奋=开心兴奋、大哭=哭、晕晕眼=晕晕、汗=流汗、蛋包饭模式=蛋包饭 …）。
+
+     这批表情和 haru 的 F01~F08 不是一回事：它们是对 ParamCheek* / ParamEye* /
+     ParamMouth* 以及 phone / maoshou / danbaofan 这类自定义开关做 Add 或 Overwrite 的
+     "一次性姿势"（比如脸红就是 Paramhh2 +1）。注意：切到 Parameters 为空的「默认」
+     表情并不会把参数收回去（实测道具会一直留在画面上），所以每次换情绪之前都要先
+     调 resetModel() 把开关参数写回初值，见下面的 归位 一节。 */
+  var EMOTION_EXPRESSION = {
+    happy:   "开心兴奋",        // Alt+U 兴奋：眯眼笑 + 挑眉张嘴
+    excited: "星星眼",          // Alt+W 星星眼
+    shy:     "脸红",            // Alt+D 脸红（Paramhh2）
+    neutral: "默认",            // 空表情 = 回到本来样子
+    sad:     "悲伤",            // Alt+Q 悲伤：垂眉抿嘴
+    angry:   "生气",            // Alt+O 生气：皱眉头（ParamCheek80/23）
+    hungry:  "蛋包饭",          // Numpad2 蛋包饭模式：桌面摆出蛋包饭
+    sleepy:  "闭眼口水",        // Alt+T 闭眼口水
+    /* 下面几个后端暂时不会发，留着给以后扩展，名字都是包的按键表里有的 */
+    love:    "爱心眼",          // Alt+E
+    playful: "调皮",            // Alt+P
+    scared:  "流汗",            // Alt+G 汗
+    dizzy:   "晕晕"             // Alt+I 晕晕眼
+  };
+  var REST_EXPRESSION = "默认";     // 空表情，用来把上一条表情的参数收回原位
+
+  /* 情绪 → DOM 特效：表情只改 1% 像素，肉眼看不见，所以再补一层看得见的东西 */
+  var EMOTION_FX = {
+    happy:   "hearts",
+    excited: "spark",
+    shy:     "hearts",
+    love:    "hearts",
+    angry:   "anger",
+    sad:     "",
+    hungry:  "",
+    sleepy:  "",
+    neutral: ""
+  };
+  var EMOTION_HOLD_MS = 4000;      // 情绪保持多久后回常态
+
+  /* 情绪 → 程序化小动作（后端只给 emotion、没给 action 时用）
+     hungry/sad/sleepy 一律"无力低头"，angry 摇头；这些组名都在 PROC_TRACKS 里，
+     不依赖模型自带动作组，所以换皮也不会失效。 */
+  var EMOTION_MOTION = {
+    hungry: "Action_Droop",
+    sad:    "Action_Droop",
+    sleepy: "Action_Droop",
+    angry:  "Action_Shake"
+  };
+
+  /* ---------- 动作 → 动画组 / 专属表情 ----------
+     组名取自 model3.json 的 Motions。后端的动作词是 nod/wave/clap/cover_face/eat…
+     这个模型没有点头摇头的身体动作，所以只给能对上的几个做了映射，
+     其余的会落到 Tap（aidale 那段 4.77s 摆姿势动画）。 */
+  var ACTION_MOTION = {
+    /* 原本是「番茄酱」，但 motions/番茄酱.motion3.json 里有几条曲线会被插件算成 NaN，
+       播它之后 point / danbaofan 直接变 NaN、蛋包饭整块消失（其它动作组不会）。
+       喂饭要的是"蛋包饭图层"，动作退回 Idle 最稳，不再碰这条坏曲线。 */
+    eat:  "Idle",
+    feed: "Idle"
+  };
+  var ACTION_EXPRESSION = {
+    eat:        "蛋包饭",        // 先把蛋包饭端上桌，再挤番茄酱
+    feed:       "蛋包饭",
+    clap:       "双手比耶",      // Numpad9 双手比耶
+    cover_face: "喵喵手~喵~动画", // Numpad7
+    look_away:  "调皮",
+    yawn:       "闭眼口水"
+  };
+  var FEED_HOLD_MS = 5200;         // 喂饭：番茄酱播完后自动归位的时间
+  var HOLD_MS = 5200;              // 点按钮后多久归位（要 ≥ 动作时长，否则动作被自己掐断）
+
+  /* ---------- 归位（相当于按键表里的 Pageup+PageDown） ----------
+     为什么必须做：这套模型的表情不是"叠一层就散"，而是对 ParamCheek* / point /
+     danbaofan / phone / maoshou 这些开关参数做 Add；Cubism 每帧又会把叠加后的结果
+     saveParameters 成下一帧的基准。于是开过的道具（手机、眼镜、蛋包饭、大锤子）会
+     永久留在画面上，点得越多越乱。
+     归位 = 停动作 + 清表情 + 所有开关参数写回模型初始值 + 存成新基准。 */
+  var SMALL_PROP_PARAMS = [
+    /* 通用按键：脸红/生气/星星眼/汗/泪/爱心眼/哭/呆眼/口水/舔嘴/舌头/波浪嘴… */
+    "Paramhh2", "Paramhh3",
+    "ParamCheek10", "ParamCheek15", "ParamCheek16", "ParamCheek17", "ParamCheek18",
+    "ParamCheek19", "ParamCheek20", "ParamCheek21", "ParamCheek22", "ParamCheek23",
+    "ParamCheek27", "ParamCheek70", "ParamCheek71", "ParamCheek72", "ParamCheek74",
+    "ParamCheek75", "ParamCheek76", "ParamCheek77", "ParamCheek80",
+    /* 点菜板 / 蛋包饭 */
+    "point", "pointX", "pointY", "pointY2", "pointZ", "pointZ2", "chehui", "bi", "pi",
+    "danbaofan", "danbaofan2", "danbaoX", "danbaoY", "danbaoY2", "danbaoz", "ji", "aixing", "Param9",
+    /* 手机 / 猫手 / 眼镜 / 魔爪 / 鲸鱼 / 放桌上 / 喷水 */
+    "phone", "phone7", "phone2", "phone3", "phone4", "phone5", "phone6", "phone8",
+    "maoshou", "maoshou2", "maoshou3", "maoshou4", "maoshou5", "maoshou6", "maoshou7",
+    "jingyu", "mozhua", "mozhua2", "fangzhuoshang", "pengshui", "baleite", "cc2", "ParamCheek38",
+    /* 兔兔耳 / 猫猫耳 / 蝴蝶结 / 花转 / 发型 / 泡泡糖 */
+    "Param77", "c1", "c2", "c3", "c4", "c5", "c6",
+    "ParamCheek26", "ParamCheek28", "ParamCheek36", "ParamCheek73", "ParamCheek81",
+    "ParamCheek82", "ParamCheek83", "love", "fx1", "Param11", "Param12", "shouji",
+    "paopao", "paopao2", "paopao3", "paopao4", "paopao5",
+    "chuipaopao", "chuipaopao1", "chuipaopao2", "chuipaopao3",
+    "chuipaopao4", "chuipaopao5", "chuipaopao6", "chuipaopao7",
+    /* 捶出包（头顶大锤子那套） */
+    "Param70", "Param71", "Param72", "Param73", "Param74", "Param75", "Param76", "Param78", "Param79",
+    /* 眉毛 / 嘴：把表情残留的面部形变也收回去 */
+    "ParamBrowLX", "ParamBrowLY", "ParamBrowLAngle", "ParamBrowLForm",
+    "ParamBrowRX", "ParamBrowRY", "ParamBrowRAngle", "ParamBrowRForm", "ParamBrowRForm2",
+    "ParamMouthForm"
+  ];
+
+  /* ---------- 桌面道具是"部件透明度"撑起来的，光清参数清不掉 ----------
+     实测结论（都是逐张截图对照过的）：
+       · point(点菜板) 只是"握板的手 + 写字板 + 粉色笔"的开关，写 0 后这三样消失；
+       · 但白纸板 / 桌上的巴菲（冰淇淋）/ 纸面三个图标（↩ ✏ ▬）不是参数控制的，
+         把 70 多个开关参数全写 0 它们照样在 —— 它们的载体是部件透明度（默认全是 1.0）：
+           Part109 桌子上物体  → 桌面巴菲（冰淇淋）        ← 只藏它，巴菲消失
+           Part112 按键 / Part114 按键组2 → 纸面 ↩ ✏ ▬ 三个图标
+           Part122 / Part123 点菜板 → 那块白纸板本身
+       所以"归位"必须同时做两件事：开关参数写 0 + 这些场景部件透明度压到 0。
+       刻意不动 Part119 / Part120 / Part121 / Part4（蛋包饭那一套）：喂饭要靠它们。 */
+  var SMALL_PROP_PARTS = ["Part109", "Part112", "Part114", "Part122", "Part123"];
+
+  /* 归位时要强制写 0 的"道具开关"参数（脸/眉/嘴那类不在此列，它们按模型自带默认值还原） */
+  var SMALL_PROP_SWITCH = [
+    "point", "pointX", "pointY", "pointY2", "pointZ", "pointZ2", "chehui", "bi", "pi",
+    "danbaofan", "danbaofan2", "danbaoX", "danbaoY", "danbaoY2", "danbaoz", "ji", "aixing", "Param9",
+    "phone", "phone7", "phone2", "phone3", "phone4", "phone5", "phone6", "phone8",
+    "maoshou", "maoshou2", "maoshou3", "maoshou4", "maoshou5", "maoshou6", "maoshou7",
+    "jingyu", "mozhua", "mozhua2", "fangzhuoshang", "pengshui", "baleite", "cc2", "shouji",
+    "love", "fx1",
+    "paopao", "paopao2", "paopao3", "paopao4", "paopao5",
+    "chuipaopao", "chuipaopao1", "chuipaopao2", "chuipaopao3",
+    "chuipaopao4", "chuipaopao5", "chuipaopao6", "chuipaopao7",
+    "Param70", "Param71", "Param72", "Param73", "Param74", "Param75", "Param76", "Param78", "Param79",
+    "c1", "c2", "c3", "c4", "c5", "c6", "Param77",
+    "ParamCheek26", "ParamCheek28", "ParamCheek36", "ParamCheek73", "ParamCheek81", "ParamCheek82",
+    "ParamCheek83"
+  ];
+
+  /* 大鲸鱼（大肥鱼）没有这套桌面场景部件，只有参数开关 */
+  var BIG_PROP_PARTS = [];
+
+  /* ---------- 大鲸鱼（大肥鱼）的开关参数、表情与动作 ----------
+     两套模型的参数命名完全不同，归位清单必须各用各的：
+       · 小鲸鱼：ParamCheek* / Paramhh2 / point / danbaofan / phone / maoshou …
+       · 大鲸鱼：key1~key13 / Clothes1~5 / Movement1,3 / LeanInput
+                 （= 它 23 个 .exp3.json 的参数并集） */
+  var BIG_PROP_PARAMS = [
+    "key1", "key2", "key3", "key4", "key5", "key6", "key7",
+    "key8", "key9", "key10", "key11", "key12", "key13",
+    "Clothes1", "Clothes2", "Clothes3", "Clothes4", "Clothes5",
+    "Movement1", "Movement3", "LeanInput"
+  ];
+
+  var BIG_EMOTION_EXPRESSION = {
+    happy:   "＞＜",          // 眯眼笑
+    excited: "爱心眼",        // key4
+    shy:     "脸红",          // key7
+    neutral: "默认",
+    sad:     "流泪",          // key2
+    angry:   "黑脸",          // key1
+    hungry:  "钢盆",          // 饭盆
+    sleepy:  "圈圈眼",        // key3~key6 组合
+    /* 扩展位，名字都在包的 Exp3/ 里 */
+    love:    "爱心眼",
+    playful: "兔牙",          // key9
+    scared:  "流冷汗",        // key13
+    dizzy:   "圈圈眼"
+  };
+  var BIG_ACTION_EXPRESSION = {
+    eat: "钢盆", feed: "钢盆"
+  };
+  var BIG_ACTION_MOTION = {
+    /* 大肥鱼没有"吃东西"的专门动作，喂饭只出钢盆图层，动作用 Idle */
+    eat: "Idle", feed: "Idle"
+  };
+
+  /* ---------- 两套模型档案：一键变身靠它切换 ---------- */
+  var PROFILES = {
+    small: {
+      key: "small",
+      file: "c_0120.model3.json",
+      label: "Q版小鲸鱼",
+      emotion: EMOTION_EXPRESSION,
+      actionExpr: ACTION_EXPRESSION,
+      actionMotion: ACTION_MOTION,
+      fallbackMotion: "Tap",           // 小鲸鱼：aidale 那段摆姿势动画
+      props: SMALL_PROP_PARAMS,
+      parts: SMALL_PROP_PARTS,         // 归位要压透明度到 0 的桌面场景部件
+      switchOff: SMALL_PROP_SWITCH,    // 归位要强制写 0 的道具开关参数
+      tearTop: 0.63                    // 哭的时候泪珠从"模型框高 63%"处掉（实测的眼睛高度）
+    },
+    big: {
+      key: "big",
+      file: "大肥鱼.model3.json",
+      label: "大鲸鱼",
+      emotion: BIG_EMOTION_EXPRESSION,
+      actionExpr: BIG_ACTION_EXPRESSION,
+      actionMotion: BIG_ACTION_MOTION,
+      fallbackMotion: "举手切默认手",   // 大肥鱼：举手动画
+      props: BIG_PROP_PARAMS,
+      parts: BIG_PROP_PARTS,
+      switchOff: BIG_PROP_PARAMS,      // 大鲸鱼没有场景部件，参数全按开关处理
+      tearTop: 0.18                    // 立绘是全身，脸在模型框靠上的位置（约 18% 处）
+    }
+  };
+
+  var activeProfile = PROFILES.small;      // 当前在用的那套
+  var FALLBACK_MOTION = "Tap";             // 没有对应动作组时落到哪一段
+  var PROP_PARAMS = SMALL_PROP_PARAMS;     // 归位用的参数清单，跟着模型换
+  var PROP_PARTS = SMALL_PROP_PARTS;       // 归位要压到 0 的部件，跟着模型换
+  var PROP_SWITCH = SMALL_PROP_SWITCH;     // 归位要写 0 的开关参数，跟着模型换
+
+  /* ── 已知渲染瑕疵：大鲸鱼「鼻子B」黑块 ─────────────────────────────
+     现象：切到"大肥鱼"后鼻梁上多出一块约 11×11 的黑方块（黑圆角底 + 白条）。
+     取证（都已跑过对照）：
+       · 贴图换回 4096 原版，黑块位置/大小/形状一模一样 → 不是 2048 压缩的问题；
+       · 参数默认值全部在 [min,max] 内、越界 0 个，且模型里没有 ParamMask /
+         ParamGlasses 这类参数，Part64「脸黑」是空部件（0 个图元）；
+       · 停掉全部动作 + 参数强写回默认值的静止姿态下，黑块依然存在。
+     真凶：moc3 里 Part46「鼻子B」下的 ArtMesh246 / ArtMesh682（#513/#514）。
+           在网页渲染管线里这两个图元被画成了黑方块；设为不可见后
+           脸部完全干净、也没有破洞（1000×1000 渲染逐像素比对过）。
+     开关：不想要这个修复时，把下面 BIG_ARTIFACT_DRAWABLES 清空即可。 */
+  var BIG_ARTIFACT_DRAWABLES = ["ArtMesh246", "ArtMesh682"];
+  var BIG_ARTIFACT_INDEX = [513, 514];       // 取不到图元 id 表时的兜底下标
+
+  /* 取底层 Cubism Core 的图元 id 表（不同版本内部字段不同，逐个试） */
+  function coreDrawableIds(core) {
+    try {
+      var raw = core._model || core.__model || core.model;
+      if (raw && raw.drawables && raw.drawables.ids) return raw.drawables.ids;
+    } catch (e) { /* 拿不到就算了，走兜底 */ }
+    return null;
+  }
+
+  /* 给刚加载好的模型打个补丁：把这些图元永久设为不可见 */
+  function suppressArtifactDrawables(m) {
+    var core = m && m.internalModel && m.internalModel.coreModel;
+    if (!core || typeof core.getDrawableDynamicFlagIsVisible !== "function") return;
+    if (!BIG_ARTIFACT_DRAWABLES.length || core.__artifactPatched) return;
+
+    var targets = [];
+    var ids = coreDrawableIds(core);
+    if (ids && ids.length) {
+      for (var k = 0; k < BIG_ARTIFACT_DRAWABLES.length; k++) {
+        for (var i = 0; i < ids.length; i++) {
+          if (ids[i] === BIG_ARTIFACT_DRAWABLES[k]) { targets.push(i); break; }
+        }
+      }
+      if (!targets.length) {          // id 对不上 ⇒ 不是这套大鲸鱼，直接跳过，绝不误伤
+        core.__artifactPatched = true;
+        return;
+      }
+    } else {
+      // 拿不到 id 表时，只在图元总数确实是这批大模型的情况下才用兜底下标
+      var n = (typeof core.getDrawableCount === "function") ? core.getDrawableCount() : 0;
+      if (n !== 715) { core.__artifactPatched = true; return; }
+      targets = BIG_ARTIFACT_INDEX.slice();
+    }
+
+    var orig = core.getDrawableDynamicFlagIsVisible.bind(core);
+    core.getDrawableDynamicFlagIsVisible = function (idx) {
+      return targets.indexOf(idx) >= 0 ? false : orig(idx);
+    };
+    core.__artifactPatched = true;
+    console.info("[live2d] 已隐藏鼻子黑块图元 → #" + targets.join(" / #"));
+  }
+
+  /* 切档案：三张字典 + 归位清单 + 兜底动作一起重指向 */
+  function applyProfile(p) {
+    activeProfile = p;
+    EMOTION_EXPRESSION = p.emotion;
+    ACTION_EXPRESSION = p.actionExpr;
+    ACTION_MOTION = p.actionMotion;
+    FALLBACK_MOTION = p.fallbackMotion;
+    REST_EXPRESSION = p.rest || "默认";       // emotion_mapping.json 里可以按模型覆盖
+    PROP_PARAMS = p.props;
+    PROP_PARTS = p.parts || [];
+    PROP_SWITCH = p.switchOff || p.props;
+    if (typeof isDockOpen === "function" && isDockOpen()) buildActionDock();  // 换模型后按钮表跟着换
+  }
+
+  /* ==================================================================
+     情绪/动作映射外置：/emotion_mapping.json
+     ------------------------------------------------------------------
+     为什么外置：换 Live2D 模型时最痛的不是贴图路径，而是"happy 该播哪个表情"。
+     把这张表挪成 JSON，用户改一行就能把 8 个情绪接到新模型的动作上。
+     加载失败不影响运行 —— 内置的 EMOTION_EXPRESSION / ACTION_* 就是兜底，
+     只在 F12 里 warn 一句说明在用内置表。 */
+  var EMOTION_MAPPING_URL = "/emotion_mapping.json";
+  var emotionMapping = null;
+
+  function applyEmotionMapping(data) {
+    if (!data || !data.models) return 0;
+    var applied = 0;
+    Object.keys(PROFILES).forEach(function (key) {
+      var prof = PROFILES[key];
+      var item = data.models[prof.file];
+      if (!item) return;
+      if (item.emotions) Object.assign(prof.emotion, item.emotions);
+      if (item.actionExpressions) Object.assign(prof.actionExpr, item.actionExpressions);
+      if (item.actionMotions) Object.assign(prof.actionMotion, item.actionMotions);
+      if (item.rest) prof.rest = item.rest;
+      if (item.fallbackMotion) prof.fallbackMotion = item.fallbackMotion;
+      applied++;
+    });
+    emotionMapping = data;
+    return applied;
+  }
+
+  function loadEmotionMapping() {
+    return fetch(EMOTION_MAPPING_URL, { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        var n = applyEmotionMapping(data);
+        if (n) {
+          applyProfile(activeProfile);       // 把刚改的字典同步到"当前在用的那套"
+          console.info("[mapping] 已从 " + EMOTION_MAPPING_URL + " 读取情绪映射（" + n + " 套模型）");
+        } else {
+          console.warn("[mapping] " + EMOTION_MAPPING_URL + " 里没有当前模型的条目，使用内置映射");
+        }
+        return n;
+      })
+      .catch(function (err) {
+        console.warn("[mapping] 读取 " + EMOTION_MAPPING_URL + " 失败，使用内置映射：" + (err && err.message));
+        return 0;
+      });
+  }
+
+  var restParams = {};             // 归位基准：开关参数记 0（隐藏），其余记模型自带默认值
+
+  function captureRestParams() {
+    var core = model && model.internalModel && model.internalModel.coreModel;
+    if (!core) return;
+    restParams = {};
+    var off = {};
+    for (var k = 0; k < PROP_SWITCH.length; k++) off[PROP_SWITCH[k]] = true;
+    for (var i = 0; i < PROP_PARAMS.length; i++) {
+      var id = PROP_PARAMS[i];
+      if (off[id]) { restParams[id] = 0; continue; }     // 道具开关：一律记"隐藏"
+      try {
+        var v = core.getParameterValueById(id);
+        restParams[id] = (typeof v === "number" && isFinite(v)) ? v : 0;
+      } catch (e) { restParams[id] = 0; }
+    }
+  }
+
+  /* 桌面场景部件（白纸/巴菲/↩✏▬ 图标）显隐：透明度 0/1。
+     Cubism 的部件透明度不走参数表，只能直接压——这也是"参数全归零还剩一堆道具"的原因。 */
+  var propsVisible = false;        // 只有"写字"这类动作期间才允许桌面道具露脸
+
+  function applyPropPartsOpacity(visible, excludeId) {
+    var core = model && model.internalModel && model.internalModel.coreModel;
+    if (!core) return 0;
+    var ids = PROP_PARTS || [];
+    var list = core._partIds;
+    if (!ids.length || !list || !list.length) return 0;
+    var v = visible ? 1 : 0;
+    var hit = 0;
+    for (var k = 0; k < ids.length; k++) {
+      if (excludeId && ids[k] === excludeId) continue;      // 喂饭时那杯桌面巴菲也不露
+      var idx = list.indexOf(ids[k]);
+      if (idx < 0) continue;
+      try {
+        if (typeof core.setPartOpacityByIndex === "function") core.setPartOpacityByIndex(idx, v);
+        else if (core._partOpacities) core._partOpacities[idx] = v;
+        hit++;
+      } catch (e) { /* 这个部件不在这套模型上：跳过 */ }
+    }
+    return hit;
+  }
+
+  function setPropPartsVisible(visible, excludeId) {
+    propsVisible = !!visible;
+    var hit = applyPropPartsOpacity(!!visible, excludeId);
+    var core = model && model.internalModel && model.internalModel.coreModel;
+    try { if (core && core.update) core.update(); } catch (e) {}
+    return hit > 0;
+  }
+
+  /* 写字 / 点菜板 / 喂饭：把桌面那一套亮起来
+     注意：这套模型的表达式全是 Add 语义（蛋包饭.exp3 = point −1 / danbaofan +1），
+     它默认假设 point=1（点菜板在手）。所以要用道具时先把 point 抬回 1，
+     表达式再减 1 就正好回到"板在桌上、手里不握板"的构图。 */
+  function showPointScene(on, withPen, excludeParfait) {
+    var core = model && model.internalModel && model.internalModel.coreModel;
+    if (!core) return;
+    setPropPartsVisible(!!on, excludeParfait ? "Part109" : null);
+    try {
+      core.setParameterValueById("point", on ? 1 : 0);
+      core.setParameterValueById("bi", (on && withPen) ? 1 : 0);
+      core.update();
+    } catch (e) {}
+  }
+
+  /* ---------- NaN 守卫 ----------
+     「番茄酱」动作（motions/番茄酱.motion3.json，挤番茄酱那段）里有几条曲线被插件算成 NaN：
+     实测播它之后 point / danbaofan / danbaoX 直接变 NaN，蛋包饭的形变跟着整块消失
+     （其它动作组不会，只有它）。参数坏一次就一直坏，所以要在 core.update 之前兜住：
+       · 任何参数是 NaN → 归 0（形变至少不会消失）
+       · 正在喂饭 → 把蛋包饭那三个值写成我们想要的样子 */
+  var feedHold = false;
+
+  function installNanGuard(core) {
+    if (!core || core.__nanGuard) return;
+    var origCoreUpdate = core.update.bind(core);
+    core.update = function () {
+      try {
+        scrubNanValues(core);
+        if (feedHold) {
+          core.setParameterValueById("point", 0);     // 板在桌上、手里不握板
+          core.setParameterValueById("danbaofan", 1); // 蛋包饭端上来
+          core.setParameterValueById("danbaoX", 0);
+        }
+      } catch (e) { /* 参数名对不上就算了 */ }
+      return origCoreUpdate();
+    };
+    core.__nanGuard = true;
+  }
+
+  /* 只把 NaN 归到合理默认值，正常数值一个字都不动 —— 这是"救坏值"，不是"写姿态"。
+     这些模型（c_0120 / 大肥鱼）的 moc3 里 247 个参数有 120 个初值是 NaN，
+     NaN 会顺着物理曲线往下传：ParamAngleZ 一旦是 NaN，耳朵（erduo / B_ear，
+     Angle 输入权重 100）和头发（hair_f_l1 等）每帧都算出 NaN 形变 → 看上去就是鬼畜。 */
+  var PARAM_DEFAULT_OVERRIDE = {
+    ParamEyeLOpen: 1, ParamEyeROpen: 1,        // 眼睛默认睁开，不要一上来闭眼
+    ParamEyeLSmile: 0, ParamEyeRSmile: 0,
+    ParamEyeBallX: 0, ParamEyeBallY: 0,
+    ParamBrowLForm: 0, ParamBrowRForm: 0,
+    ParamBrowLY: 0, ParamBrowRY: 0, ParamBrowLAngle: 0, ParamBrowRAngle: 0,
+    ParamMouthForm: 0, ParamMouthOpenY: 0, ParamMouthUp: 0,
+    ParamAngleX: 0, ParamAngleY: 0, ParamAngleZ: 0,
+    ParamBodyAngleX: 0, ParamBodyAngleY: 0, ParamBodyAngleZ: 0,
+    ParamBreath: 0, ParamCheek: 0
+  };
+
+  function scrubNanValues(core) {
+    if (!core) return 0;
+    var ids = core._parameterIds || [];
+    var vals = core._parameterValues;
+    var saved = core._savedParameters;          // 注意：字段名是 _savedParameters
+    var mins = core._parameterMinimumValues, maxs = core._parameterMaximumValues;
+    if (!vals || !vals.length) return 0;
+    var fixed = 0;
+    for (var i = 0; i < vals.length; i++) {
+      if (vals[i] === vals[i] && !(saved && saved[i] !== saved[i])) continue;
+      // 取默认值：显式表 → 范围里最合理的那个（包住 0 就用 0，否则用下界）
+      var id = ids[i];
+      var def = PARAM_DEFAULT_OVERRIDE[id];
+      if (typeof def !== "number") {
+        var lo = mins ? mins[i] : 0, hi = maxs ? maxs[i] : 0;
+        def = (lo <= 0 && hi >= 0) ? 0 : lo;
+      }
+      if (vals[i] !== vals[i]) { vals[i] = def; fixed++; }
+      if (saved && saved[i] !== saved[i]) { saved[i] = def; fixed++; }
+    }
+    return fixed;
+  }
+
+  /* 加载/换模型后跑一次：先把 NaN 初值洗成默认值再交给物理，否则耳朵头发从第一帧就开始抖。
+     （之前只洗 _parameterValues 漏了 _savedParameters，所以"洗了还抖"。） */
+  function scrubNanOnce(core) {
+    if (!core) return 0;
+    var fixed = scrubNanValues(core);
+    try { if (core.saveParameters) core.saveParameters(); } catch (e) {}
+    try { if (core.update) core.update(); } catch (e) {}
+    return fixed;
+  }
+
+  function resetModel() {
+    if (!ready || !model) return;
+    var im = model.internalModel;
+    if (!im) return;
+    var mm = im.motionManager;
+    var core = im.coreModel;
+
+    feedHold = false;
+
+    // 1) 停掉正在播的动作（这套模型的动作全是 Loop，不会自己结束）
+    try { if (mm && mm.stopAllMotions) mm.stopAllMotions(); } catch (e) {}
+
+    // 2) 清掉正在播/正在淡出的表情，否则它每帧还会把开关值加成回去
+    if (mm && mm.expressionManager) {
+      try { if (mm.expressionManager.stopAllExpressions) mm.expressionManager.stopAllExpressions(); } catch (e) {}
+      try { if (mm.expressionManager.resetExpression) mm.expressionManager.resetExpression(); } catch (e) {}
+    }
+
+    // 3) 开关参数写回归位值（道具开关的归位值就是 0 = 关）
+    for (var i = 0; i < PROP_PARAMS.length; i++) {
+      var id = PROP_PARAMS[i];
+      var v = restParams[id];
+      try { core.setParameterValueById(id, typeof v === "number" ? v : 0); } catch (e) {}
+    }
+
+    // 3.5) 参数清不掉的那批道具：直接把部件透明度压到 0
+    setPropPartsVisible(false);
+
+    // 4) 干净的参数存成下一帧基准，并让核心按新值重算部件显隐
+    try { core.saveParameters(); } catch (e) {}
+    try { if (core.update) core.update(); } catch (e) {}
+  }
+
+  var app = null;
+  var model = null;
+  var ready = false;
+  var pending = null;              // 模型没就绪时先记下来
+  var holdTimer = null;
+  var motionTimer = null;          // 动作播多久后回到 Idle
+  var motionSeq = 0;               // 每次播动作 +1，用来判断"我是不是最后一个请求"
+  var lastPlayAt = 0;
+
+  /* ---------- 提示：失败原因写在页面上，不留空白让人猜 ---------- */
+  function showTip(text, isError) {
+    if (placeholder) placeholder.style.display = "none";
+    var tip = document.createElement("div");
+    tip.className = "live2d-tip" + (isError ? " err" : "");
+    tip.textContent = text;
+    container.appendChild(tip);
+    return tip;
+  }
+
+  function fail(message, err) {
+    if (err) console.error("[live2d] " + message, err);
+    showTip(message + "（聊天功能不受影响）", true);
+  }
+
+  /* ---------- 依赖加载：一个 url 一个 script 标签，失败就 reject ---------- */
+  function loadScript(url) {
+    return new Promise(function (resolve, reject) {
+      var el = document.createElement("script");
+      el.src = url;
+      el.async = false;                        // 按插入顺序执行
+      el.onload = function () { resolve(url); };
+      el.onerror = function () { reject(new Error("加载失败 " + url)); };
+      document.head.appendChild(el);
+    });
+  }
+
+  /* ---------- 依次尝试镜像，直到 check() 返回 true ---------- */
+  async function loadFirst(urls, check, label) {
+    var lastError = null;
+    for (var i = 0; i < urls.length; i++) {
+      try {
+        await loadScript(urls[i]);
+        if (check()) return urls[i];
+        throw new Error("脚本已加载但没有产生预期的全局变量：" + urls[i]);
+      } catch (err) {
+        lastError = err;
+        console.warn("[live2d] " + label + " 这个镜像不可用，换下一个：", urls[i],
+                     err && err.message);
+      }
+    }
+    throw lastError || new Error(label + " 没有可用镜像");
+  }
+
+  /* ---------- 播动作 ----------
+     这个模型和 haru 不一样：所有 .motion3.json 的 Meta.Loop 都是 true（循环播放、永不结束），
+     而插件内部对动作有优先级（IDLE=1 / NORMAL=2 / FORCE=3）：
+     正在循环的 Idle 会占住 NORMAL，之后再调 motion() 默认优先级会被直接拒掉（返回 false）。
+     实测 startMotion(...,3) 立即成功，所以这里统一用 FORCE(3) 打断，并在 backMs 后自动回 Idle。 */
+  /* 当前模型里真实存在的动作组名（model3.json 的 Motions 段） */
+  function motionGroupsOf(m) {
+    var im = m && m.internalModel;
+    var defs = (im && im.motionManager && im.motionManager.definitions) || (im && im.settings && im.settings.motions) || {};
+    return Object.keys(defs || {});
+  }
+
+  function hasMotion(group) {
+    if (!group) return false;
+    var mm = model && model.internalModel && model.internalModel.motionManager;
+    var defs = (mm && mm.definitions) || {};
+    return !!(defs[group] && defs[group].length);
+  }
+
+  /* ---------- 程序化动作：自己算缓动，直接写参数 ----------
+     这皮（whale_DS）本身没有标准动作，Animation/ 里那几条是 VTS 面捕轨（动 ShockR 之类），
+     播出来肉眼看不见；我们手写的 motion3.json 又被这套加载器解析成 null。
+     所以四个真动作改成运行时驱动参数：在 afterMotionUpdate 之后、coreModel.update()
+     之前把值写进去，每帧覆盖，保证看得见。 */
+  var PROC_TRACKS = {
+    Tap_Nod: {
+      dur: 1.2,
+      tracks: {
+        ParamAngleY: [[0, 0], [0.18, -4], [0.38, -16], [0.55, -14], [0.75, -5], [0.95, 2], [1.2, 0]],
+        ParamBodyAngleX: [[0, 0], [0.3, 4], [0.6, 3], [0.9, 1], [1.2, 0]],
+        ParamEyeLOpen: [[0, 1], [0.22, 1], [0.34, 0.15], [0.52, 0.15], [0.66, 1], [1.2, 1]],
+        ParamEyeROpen: [[0, 1], [0.22, 1], [0.34, 0.15], [0.52, 0.15], [0.66, 1], [1.2, 1]],
+        ParamMouthOpenY: [[0, 0], [0.35, 0.22], [0.6, 0.16], [0.9, 0.05], [1.2, 0]],
+        ParamMouthForm: [[0, 0], [0.35, 0.6], [0.7, 0.5], [1.2, 0]]
+      }
+    },
+    Action_Shake: {
+      dur: 1.3,
+      tracks: {
+        ParamAngleX: [[0, 0], [0.14, 14], [0.34, -14], [0.54, 11], [0.74, -9], [0.94, 5], [1.3, 0]],
+        ParamAngleZ: [[0, 0], [0.14, 5], [0.34, -5], [0.54, 4], [0.74, -3], [1.3, 0]],
+        ParamBodyAngleX: [[0, 0], [0.24, -6], [0.54, 5], [0.84, -3], [1.3, 0]],
+        ParamBrowLY: [[0, 0], [0.15, -0.7], [0.9, -0.5], [1.3, 0]],
+        ParamBrowRY: [[0, 0], [0.15, -0.7], [0.9, -0.5], [1.3, 0]],
+        ParamEyeLOpen: [[0, 1], [0.2, 1.15], [1.0, 1.1], [1.3, 1]],
+        ParamEyeROpen: [[0, 1], [0.2, 1.15], [1.0, 1.1], [1.3, 1]]
+      }
+    },
+    Action_LookAround: {
+      dur: 2.6,
+      tracks: {
+        ParamAngleX: [[0, 0], [0.5, 20], [1.1, 17], [1.6, -18], [2.1, -15], [2.6, 0]],
+        ParamAngleY: [[0, 0], [0.7, 5], [1.6, 4], [2.6, 0]],
+        ParamBodyAngleX: [[0, 0], [0.6, 5], [1.7, -5], [2.6, 0]],
+        ParamEyeBallX: [[0, 0], [0.5, 0.55], [1.1, 0.5], [1.6, -0.55], [2.1, -0.5], [2.6, 0]]
+      }
+    },
+    Action_Droop: {
+      // 无力低头：饿了/难过时用，比"表情变一下"明显得多
+      dur: 2.4,
+      tracks: {
+        ParamAngleY: [[0, 0], [0.55, -13], [1.85, -12], [2.4, 0]],
+        ParamAngleZ: [[0, 0], [0.7, -3], [1.5, 3], [2.4, 0]],
+        ParamBodyAngleX: [[0, 0], [0.6, -3], [1.6, 2], [2.4, 0]],
+        ParamBrowLY: [[0, 0], [0.5, -0.55], [1.9, -0.5], [2.4, 0]],
+        ParamBrowRY: [[0, 0], [0.5, -0.55], [1.9, -0.5], [2.4, 0]],
+        ParamEyeLOpen: [[0, 1], [0.6, 0.55], [1.9, 0.6], [2.4, 1]],
+        ParamEyeROpen: [[0, 1], [0.6, 0.55], [1.9, 0.6], [2.4, 1]],
+        ParamMouthForm: [[0, 0], [0.6, -0.45], [2.0, -0.4], [2.4, 0]]
+      }
+    },
+    Action_Jump: {
+      dur: 1.0,
+      tracks: {
+        ParamAngleY: [[0, 0], [0.14, 10], [0.3, 12], [0.5, 4], [0.68, -3], [1.0, 0]],
+        ParamBodyAngleY: [[0, 0], [0.16, 7], [0.4, 6], [0.7, -3], [1.0, 0]],
+        ParamEyeLOpen: [[0, 1], [0.12, 0.2], [0.24, 1], [1.0, 1]],
+        ParamEyeROpen: [[0, 1], [0.12, 0.2], [0.24, 1], [1.0, 1]],
+        ParamMouthOpenY: [[0, 0], [0.2, 0.5], [0.6, 0.3], [1.0, 0]],
+        ParamAngleX: [[0, 0], [0.3, 6], [0.7, -4], [1.0, 0]]
+      }
+    }
+  };
+
+  var procAnim = null;        // { name, t0, dur, tracks }
+  var procDriverModel = null; // 已经挂上驱动的模型，避免重复挂
+
+  function ease(t) { return t * t * (3 - 2 * t); }   // smoothstep
+
+  function sampleTrack(points, t) {
+    if (t <= points[0][0]) return points[0][1];
+    for (var i = 1; i < points.length; i++) {
+      var p0 = points[i - 1], p1 = points[i];
+      if (t <= p1[0]) {
+        var span = p1[0] - p0[0] || 1;
+        var k = ease(Math.max(0, Math.min(1, (t - p0[0]) / span)));
+        return p0[1] + (p1[1] - p0[1]) * k;
+      }
+    }
+    return points[points.length - 1][1];
+  }
+
+  function applyProcFrame() {
+    if (!procAnim || !model) return;
+    var core = model.internalModel && model.internalModel.coreModel;
+    if (!core) return;
+    var t = (performance.now() - procAnim.t0) / 1000;
+    var loopT = Math.min(t, procAnim.dur);
+    var tracks = procAnim.tracks;
+    Object.keys(tracks).forEach(function (id) {
+      try { core.setParameterValueById(id, sampleTrack(tracks[id], loopT)); } catch (e) {}
+    });
+    if (t >= procAnim.dur) {
+      var name = procAnim.name;
+      procAnim = null;
+      var mm = model.internalModel && model.internalModel.motionManager;
+      if (mm && mm.groups) mm.groups.idle = "Idle";
+      console.info("[proc] 动作结束：" + name);
+    }
+  }
+
+  function installProcDriver(m) {
+    if (!m || procDriverModel === m) return;
+    installProcDriverOn(m);
+  }
+
+  function installProcDriverOn(m) {
+    var im = m && m.internalModel;
+    if (!im || typeof im.on !== "function") return;
+    im.on("afterMotionUpdate", applyProcFrame);
+    procDriverModel = m;
+  }
+
+  function playProcedural(name, backMs) {
+    var def = PROC_TRACKS[name];
+    if (!def) return false;
+    if (!ready || !model) return false;
+    installProcDriver(model);
+    var mm = model.internalModel && model.internalModel.motionManager;
+    try {
+      if (mm && mm.stopAllMotions) mm.stopAllMotions();
+      if (mm && mm.groups) mm.groups.idle = "";   // 暂停待机，免得抢参数
+    } catch (e) {}
+    procAnim = { name: name, t0: performance.now(), dur: def.dur, tracks: def.tracks };
+    if (backMs) {
+      if (motionTimer) clearTimeout(motionTimer);
+      motionTimer = setTimeout(function () { procAnim = null; playMotion("Idle"); }, backMs);
+    }
+    if (window.__petLog !== false) console.info("[proc] 播放动作：" + name + "（" + def.dur + "s）");
+    return true;
+  }
+
+  /* 播动作。返回 true = 真的发出去了，false = 模型没有这个动作组。
+     失败一律在 F12 里喊出来，绝不静默。 */
+  function playMotion(group, backMs) {
+    if (!ready || !model) return false;
+    if (!group) return false;
+
+    // 我们自己那四个动作走程序化实现（模型自带的 motion 文件驱动不起来）
+    if (PROC_TRACKS[group]) return playProcedural(group, backMs);
+
+    if (!hasMotion(group)) {
+      console.warn("动作 [" + group + "] 播放失败，模型缺少该动作组（现有：" + motionGroupsOf(model).join(" / ") + "）");
+      return false;
+    }
+
+    // FORCE 语义：新动作一律打断旧的，不排进队列（这模型所有 motion 都是 Loop，排队会串味）
+    if (group !== "Idle") {
+      var mm = model.internalModel && model.internalModel.motionManager;
+      try { if (mm && mm.stopAllMotions) mm.stopAllMotions(); } catch (e) {}
+      if (motionTimer) { clearTimeout(motionTimer); motionTimer = null; }
+    }
+
+    var seq = ++motionSeq;
+    try {
+      Promise.resolve(model.motion(group, 0, 3)).then(function (ok) {
+        // 只有"这次仍然是最新的播放请求"时才有资格退回 Idle；
+        // 否则会把后面刚播上的动作踩掉（这就是连点/自动叫醒时的连环翻车）
+        if (ok === false && seq === motionSeq && group !== "Idle") {
+          console.warn("动作 [" + group + "] 没能启动（被更高优先级动作占着？），回到 Idle");
+          playMotion("Idle");
+        }
+      }).catch(function (err) {
+        console.warn("动作 [" + group + "] 播放异常：" + (err && err.message ? err.message : err));
+      });
+    } catch (err) {
+      console.warn("动作 [" + group + "] 播放异常：" + (err && err.message ? err.message : err));
+    }
+
+    if (backMs) {
+      if (motionTimer) clearTimeout(motionTimer);
+      motionTimer = setTimeout(function () { playMotion("Idle"); }, backMs);
+    }
+    return true;
+  }
+
+  /* ---------- 唤醒：把"闭眼装睡"的初值拉回来 ----------
+     这两个模型的 moc3 里 ParamEyeLOpen/RParam 初值是 NaN，插件按 0 处理就成了闭眼，
+     所以启动/首次交互时直接写 1（只写这一下，不参与每帧循环，不会和物理打架）。 */
+  function forceEyesOpen() {
+    var core = model && model.internalModel && model.internalModel.coreModel;
+    if (!core) return;
+    try {
+      core.setParameterValueById("ParamEyeLOpen", 1);
+      core.setParameterValueById("ParamEyeROpen", 1);
+      if (typeof core.saveParameters === "function") core.saveParameters();
+      core.update();
+    } catch (e) { /* 参数名对不上就算了 */ }
+  }
+
+  /* 当前模型真实存在的表情名（model3.json 的 Expressions 段） */
+  function expressionNamesOf(m) {
+    var im = m && m.internalModel;
+    var list = (im && im.settings && im.settings.expressions) || [];
+    return list.map(function (e) { return e && e.Name; }).filter(Boolean);
+  }
+
+  function hasExpression(name) {
+    if (!name) return false;
+    return expressionNamesOf(model).indexOf(name) >= 0;
+  }
+
+  /* 从候选链里挑第一个真的存在的，播出去并返回 true；一个都没有返回 false */
+  function playFirstExpression(names) {
+    var list = [].concat(names || []).filter(Boolean);
+    for (var i = 0; i < list.length; i++) {
+      if (hasExpression(list[i])) {
+        playExpressionByName(list[i]);
+        return true;
+      }
+    }
+    if (list.length) {
+      console.warn("表情 [" + list.join(" / ") + "] 播放失败，模型缺少该表情（现有：" + expressionNamesOf(model).join(" / ") + "）");
+    }
+    return false;
+  }
+
+  function playExpressionByName(name) {
+    if (!ready || !model || !name) return;
+    try {
+      Promise.resolve(model.expression(name)).catch(function (err) {
+        console.warn("[live2d] 表情播放失败：" + name, err);
+      });
+    } catch (e) { /* 表情文件缺失不影响动作 */ }
+  }
+
+  var wakeDone = false;
+
+  function setWakeText(text) {
+    var el = document.getElementById("wake-text");
+    if (el) el.textContent = text;
+  }
+
+  /* 就绪后的一段"打招呼"：睁眼 → 开心表情 → Tap（打招呼）→ 自动回 Idle。
+     后端还没起来时先在卡片上显示进度，别让用户对着空白猜。 */
+  async function wakeSequence() {
+    if (wakeDone) return;
+    wakeDone = true;
+
+    setWakeText("正在连接后端…");
+    var deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      try {
+        var r = await fetch("/api/state", { cache: "no-store" });
+        if (r.ok) break;
+      } catch (e) { /* 后端还在起 */ }
+      await new Promise(function (res) { setTimeout(res, 400); });
+    }
+
+    if (placeholder) placeholder.style.display = "none";
+
+    forceEyesOpen();
+    playExpressionByName((EMOTION_EXPRESSION && EMOTION_EXPRESSION.happy) || "");
+    playMotion("Tap", 4600);                 // 打招呼，之后自动回 Idle
+    console.info("[live2d] 鲸娘已唤醒：" + activeProfile.label);
+  }
+
+  /* 任何按钮动作前先"叫醒"：闭眼或完全静止时补一个睁眼 + Tap，避免点了没反应 */
+  /* 叫醒：闭眼/静止时补睁眼。
+     withMotion=false 时不自己播 Tap —— 面板按钮会紧接着播自己的动作，
+     这里再播一次会互相打断（后播的那段会被判成 false，然后退回 Idle，
+     就是"点了没反应"的真凶）。 */
+  function ensureAwake(withMotion) {
+    if (!ready || !model) return;
+    var mm = model.internalModel && model.internalModel.motionManager;
+    var idle = !mm || !Array.isArray(mm.currentGroups) || mm.currentGroups.length === 0;
+    if (!idle) return;
+    forceEyesOpen();
+    if (withMotion !== false) playMotion("Tap", 2600);
+  }
+
+  /* ---------- 待机：让模型自己动，页面这边一根参数都不碰 ----------
+     血泪结论（尾巴先抖、耳朵头发后来一起鬼畜，全是这一段造成的）：
+       · 这个窗口是透明的悬浮窗，敌人不是"物理没跑"，而是"物理被喂了两次"：
+         ① 之前为了救活僵住的身体，每帧强写 AngleX/AngleY/AngleZ/PositionX/
+            PositionY/LeanInput/Movement1/ParamBreath —— 这些恰好是物理演算的**输入**，
+            手写等于和 physics3.json 抢同一批参数；
+         ② 又手写了一遍 physics.evaluate(core, 1/60)，而插件自己每帧本来就 evaluate 一次，
+            dt 还是真实帧间隔 → 一帧积分两遍、阻尼削一半，尾巴/耳朵/头发就开始高频发抖。
+       现在：物理 100% 交还给 c_0120.physics3.json（插件的 InternalModel.update 会调用它），
+       页面这边只保留两件事，且都不碰任何身体的 Param：
+         · 道具部件透明度守卫（Part 透明度，跟物理参数无关）
+         · 让 Idle 动作组自己循环（呼吸感来自物理 + 动作场景） */
+  var idleWatchdog = null;
+
+  function installIdleLoop() {
+    var im = model && model.internalModel;
+    if (!im || im.__idleLoop) return;
+
+    // ① 交给插件自己循环（"Idle" 是 model3.json 里的动作组名）
+    try {
+      if (im.motionManager && im.motionManager.groups) {
+        im.motionManager.groups.idle = "Idle";
+      }
+    } catch (e) { /* 组名对不上就靠下面的看门狗兜底 */ }
+
+    var origUpdate = im.update.bind(im);
+    var core = null;
+
+    installNanGuard(im.coreModel);     // 只在参数真的是 NaN 时兜一下，正常帧一个字都不写
+    scrubNanOnce(im.coreModel);        // 首帧前把 moc3 自带的 NaN 初值洗掉（耳朵头发抖就是它）
+
+    im.update = function (dt) {
+      try {
+        core = core || im.coreModel;
+        // 桌面道具守卫：除非正在"写字"，每帧都把场景部件压回 0（只碰 Part 透明度）
+        if (!propsVisible) applyPropPartsOpacity(false);
+      } catch (e) { /* 部件名不在这套模型上：忽略 */ }
+      return origUpdate(dt);
+    };
+
+    im.__idleLoop = true;
+    console.info("[live2d] 待机循环已开启，物理交还 physics3.json（" + activeProfile.label + "）");
+
+    // 兜底：被 stopAllMotions 清空后没人叫它回来时，每 5 秒看一眼队列空不空
+    // （拖拽哭泣期间必须让位：那会儿本来就是"停 Idle"的状态）
+    if (idleWatchdog) clearInterval(idleWatchdog);
+    idleWatchdog = setInterval(function () {
+      if (dragCrying) return;
+      if (!ready || !model || !model.internalModel) return;
+      var mm = model.internalModel.motionManager;
+      if (mm && Array.isArray(mm.currentGroups) && mm.currentGroups.length === 0) {
+        playMotion("Idle");
+      }
+    }, 5000);
+  }
+
+  /* ---------- 情绪/动作：对外暴露的唯一入口 ---------- */
+  function playEmotion(emotion, action) {
+    var payload = { emotion: String(emotion || ""), action: String(action || "") };
+
+    if (!ready || !model) {                    // 还没加载完：记下来，加载完补播
+      pending = payload;
+      return;
+    }
+
+    var now = Date.now();
+    if (now - lastPlayAt < 350) return;        // 防抖：连续两条消息不打架
+    lastPlayAt = now;
+
+    var action = payload.action;
+
+    // 0) 先叫醒（只补睁眼，不自己播动作，否则会和下面 2) 抢）
+    ensureAwake(false);
+
+    // 1) 先归位：清掉上一条留下的道具/姿势（手机+眼镜+蛋包饭+锤子叠一起就是这么来的）
+    resetModel();
+
+    // 1) 表情：动作有专属表情就优先（喂饭 → 蛋包饭），否则按情绪查表
+    var expr = ACTION_EXPRESSION[action] || EMOTION_EXPRESSION[payload.emotion] || "";
+    if (expr) playFirstExpression([expr]);
+
+    // 2) 动作：喂饭播番茄酱，其它动作落到兜底动作（5.2s 后自动回 Idle）
+    if (action && action !== "none") {
+      var group = ACTION_MOTION[action] || FALLBACK_MOTION;
+      if (!playMotion(group, 5200) && FALLBACK_MOTION !== group) playMotion(FALLBACK_MOTION, 5200);
+    }
+
+    // 2.5) 情绪特效：聊天回复里的 happy / angry 也冒点东西，别只靠那 1% 的表情变化
+    var fx = EMOTION_FX[payload.emotion];
+    if (fx) spawnBoardFx(fx);
+
+    // 2.6) 情绪自带的小动作（后端没给动作时才补，别抢 ACTION_MOTION）
+    if (!action || action === "none") {
+      var emoMotion = EMOTION_MOTION[payload.emotion];
+      if (emoMotion) playMotion(emoMotion, 5200);
+    }
+
+    // 3) 保持一会儿再归位回待机，别让表情和道具僵在脸上
+    if (holdTimer) clearTimeout(holdTimer);
+    holdTimer = setTimeout(function () {
+      if (!ready || !model) return;
+      resetModel();        // 收道具、清开关参数（不是只切一个空表情）
+      playMotion("Idle");
+    }, EMOTION_HOLD_MS);
+  }
+
+  /* ---------- 喂饭：只开「蛋包饭」这一套图层 ----------
+     顺序 = 归位（清掉手机/眼镜/锤子等）→ 蛋包饭表情 → 番茄酱动效 → 到点再归位回 Idle。
+     不走 EMOTION_EXPRESSION，避免 hungry 顺手带出别的道具。 */
+  function playFeed() {
+    if (!ready || !model) { pending = { emotion: "hungry", action: "eat" }; return; }
+
+    forceEyesOpen();        // 吃饭别闭着眼（moc3 的眼睛初值是 NaN，按 0 就是闭眼）
+    resetModel();
+    // 蛋包饭是画在桌面/点菜板上的：先把桌面那一套亮出来，否则只剩"空桌子"
+    // （第三节参数 true = 桌角那杯巴菲不露，喂饭只看见蛋包饭）
+    showPointScene(true, false, true);
+    feedHold = true;        // 播番茄酱期间由 NaN 守卫每帧把 point/danbaofan 写回目标值
+
+    /* 这里不走 model.expression("蛋包饭")：实测在 0.4.x 插件里"表情 + 动作同时跑"
+       会把 point / danbaofan 算成 NaN（直接读 coreModel 是 NaN，蛋包饭图元整块消失）。
+       而 蛋包饭.exp3.json 本身只有两条曲线（point −1 / danbaofan +1），
+       等价于"板在桌上（point=0）+ 蛋包饭端上来（danbaofan=1）"，直接写参数最稳。 */
+    try {
+      var fcore = model.internalModel.coreModel;
+      fcore.setParameterValueById("point", 0);
+      fcore.setParameterValueById("danbaofan", 1);
+      fcore.update();
+    } catch (e) { /* 参数名不在就跳过，动效照播 */ }
+
+    playMotion(ACTION_MOTION.eat || FALLBACK_MOTION, FEED_HOLD_MS);
+
+    if (holdTimer) clearTimeout(holdTimer);
+    holdTimer = setTimeout(function () {
+      if (!ready || !model) return;
+      resetModel();
+      playMotion("Idle");
+    }, FEED_HOLD_MS);
+  }
+
+  /* ---------- 一键变身：归位 → 销毁旧模型 → 载入另一套 → 重新挂载 ---------- */
+  var switching = false;
+
+  /* 换模型时也带上同一个版本号（MODEL_VERSION 在上面定义过） */
+  function modelURL(profile) {
+    return "/static/models/" + MODEL_DIR + "/" + profile.file + "?v=" + MODEL_VERSION;
+  }
+
+  /* 桌面版里让主进程把窗口高度调一下：
+     大鲸鱼比小鲸鱼高一大截，同样的窗口高度里它只能缩得很小；
+     主进程会把高度夹在「不低于 600」和「不超出屏幕」之间，浏览器里是空操作。 */
+  function requestWindowHeight(h) {
+    var shell = petDesktop();
+    if (!shell || typeof shell.setWindowHeight !== "function") return;
+    try { shell.setWindowHeight(h); } catch (e) { console.warn("[shell] 调整窗口高度失败", e); }
+  }
+
+  async function switchModel() {
+    if (switching || !app) return;
+    var target = (activeProfile === PROFILES.small) ? PROFILES.big : PROFILES.small;
+
+    switching = true;
+    if (switchBtn) { switchBtn.disabled = true; switchBtn.textContent = "变身中…"; }
+
+    try {
+      // 1) 先归位：道具/表情/动作全清，别让旧模型的残留跟着搬过去
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+      if (motionTimer) { clearTimeout(motionTimer); motionTimer = null; }
+      if (ready && model) resetModel();
+
+      // 2) 销毁旧模型。纹理一起释放：大鲸鱼 5 张 4096 贴图，不释放会一直占显存
+      var old = model;
+      model = null;
+      ready = false;
+      pending = null;
+      if (old) {
+        try { app.stage.removeChild(old); } catch (e) { /* 已经不在舞台上 */ }
+        try {
+          old.destroy({ children: true, texture: true, baseTexture: true });
+        } catch (e) {
+          console.warn("[live2d] 旧模型销毁时出错（忽略）", e);
+        }
+      }
+
+      // 3) 载入另一套，挂回同一个容器；autoInteract 保证视线跟随照样生效
+      var next = await PIXI.live2d.Live2DModel.from(modelURL(target), {
+        autoInteract: true,
+        autoUpdate: true
+      });
+      if (next.anchor) next.anchor.set(0.5, 0.5);
+      app.stage.addChild(next);
+      model = next;
+      suppressArtifactDrawables(next);       // 换模型后同样要补上（补丁按模型实例走）
+
+      // 4) 字典 + 归位清单跟着换，重新量尺寸、重新记基线（两套参数完全不同）
+      applyProfile(target);
+      ready = true;
+      if (target === PROFILES.big) requestWindowHeight(940);   // 大鲸鱼给高一点的窗口
+      else requestWindowHeight(800);
+      fit();
+      captureRestParams();
+      resetModel();                          // 换模型后同样先归位（新模型的默认道具也压掉）
+      installIdleLoop();                     // 待机循环 + 呼吸（大鲸鱼身体/头发才会动）
+      forceEyesOpen();                       // 新模型的眼睛初值也是 NaN，先拉开
+      playMotion("Idle");
+
+      if (placeholder) placeholder.style.display = "none";
+      if (switchBtn) switchBtn.title = "当前：" + target.label;
+      console.info("[live2d] 已切换到 " + target.label + "（" + target.file + "）");
+    } catch (err) {
+      console.warn("[live2d] 切换模型失败", err);
+      fail("切换到" + target.label + "失败：" + (err && err.message ? err.message : "未知错误"), err);
+    } finally {
+      switching = false;
+      if (switchBtn) { switchBtn.disabled = false; switchBtn.textContent = "一键变身"; }
+    }
+  }
+
+  if (switchBtn) switchBtn.addEventListener("click", switchModel);
+
+  window.petPlayEmotion = playEmotion;
+  window.petPlayMotion = playMotion;  // 控制台排查用：petPlayMotion("动作组名")
+  window.petFeed = playFeed;          // 喂饭按钮走这条：只出蛋包饭
+  window.petReset = resetModel;       // 控制台可手动归位，等价于 Pageup+PageDown
+  window.petSwitch = switchModel;     // 控制台可手动变身（也可以直接点按钮）
+
+  /* ==================================================================
+     互动动作面板：点左下角鲸鱼球展开的一排按钮
+     ================================================================== */
+  var actionDock = document.getElementById("action-dock");
+  var zoomToast = document.getElementById("zoom-toast");
+
+  /* 每套模型能用的动作不一样：
+       小鲸鱼（c_0120）有 Tap / 吹泡泡糖 / 自拍 这些专门动作组；
+       大肥鱼只有"举手 / 狗尾草 / 竖手指"几段换手动画，没有吹泡泡和自拍，
+       所以按钮表按模型分开写，点下去永远有反应（组名对不上会落到兜底动作）。 */
+  /* 动作名全部对着 model3.json 里的真实动作组写（不写臆想的名字）。
+     注意：官方这皮自带的 Animation/*.motion3.json 动的是 ShockR 这类 VTS 面捕参数，
+     普通播放器里播了几乎看不出变化 → 我们在 Animation/ 下自己写了 4 段真动作：
+       Tap_Nod（点头）/ Action_Shake（摇头）/ Action_LookAround（左右看）/ Action_Jump（蹦一下）
+     它们只动标准参数（ParamAngleX/Y/Z、ParamBodyAngleX/Y、ParamMouthOpenY、ParamEyeBallX…）。
+     expr / motion 都可以写成数组 = 候选链，按顺序挑当前模型真的有的那个；
+     全都缺就退到 activeProfile.fallbackMotion，并在 F12 里喊一句。
+     fx = 叠加的 DOM 特效（hearts 爱心 / bubbles 气泡 / anger 生气符号 / spark 闪光）。 */
+  var ACTION_BOARD = {
+    small: [
+      { key: "pat",    icon: "♡", label: "摸摸头", motion: "Tap_Nod",           expr: ["爱心眼", "脸红"],   fx: "hearts" },
+      { key: "bubble", icon: "○", label: "吐泡泡", motion: "Action_LookAround", expr: ["调皮", "吐舌"],     fx: "bubbles" },
+      { key: "angry",  icon: "✕", label: "生气",   motion: "Action_Shake",      expr: ["生气", "阴暗"],     fx: "anger" },
+      { key: "selfie", icon: "▣", label: "自拍",   motion: "Action_Jump",       expr: ["双手比耶", "开心兴奋"], fx: "spark", hop: true },
+      { key: "write",  icon: "✎", label: "写字",   motion: "",                  expr: "", props: "pen" },
+      { key: "swap",   icon: "⇄", label: "一键变身", swap: true },
+    ],
+    big: [
+      { key: "pat",    icon: "♡", label: "摸摸头", motion: "Tap_Nod",           expr: ["爱心眼", "脸红"],   fx: "hearts" },
+      { key: "bubble", icon: "○", label: "吐泡泡", motion: "Action_LookAround", expr: ["兔牙", "＞＜"],     fx: "bubbles" },
+      { key: "angry",  icon: "✕", label: "生气",   motion: "Action_Shake",      expr: ["黑脸", "屑屑眼"],   fx: "anger" },
+      { key: "selfie", icon: "▣", label: "自拍",   motion: "Action_Jump",       expr: ["＞＜", "兔牙"],     fx: "spark", hop: true },
+      { key: "swap",   icon: "⇄", label: "一键变身", swap: true },
+    ],
+  };
+
+  function buildActionDock() {
+    if (!actionDock) return;
+    var key = (activeProfile && activeProfile.key === "big") ? "big" : "small";
+    var list = ACTION_BOARD[key] || ACTION_BOARD.small;
+    actionDock.innerHTML = "";
+
+    /* 第一项永远是"回到聊天"：收起状态下从这里一键把聊天叫回来 */
+    var talk = document.createElement("button");
+    talk.type = "button";
+    talk.className = "action-btn is-talk";
+    talk.innerHTML = '<span class="ico">聊</span><span>回到聊天</span>';
+    talk.addEventListener("click", function () {
+      if (window.petSetChatVisible) window.petSetChatVisible(true, true);
+      setDockOpen(false);
+    });
+    actionDock.appendChild(talk);
+
+    var split = document.createElement("div");
+    split.className = "dock-split";
+    actionDock.appendChild(split);
+
+    /* 第二项：表情面板入口（数量按当前模型实时算，切过模型不会谎报） */
+    var exprBtn = document.createElement("button");
+    exprBtn.type = "button";
+    exprBtn.className = "action-btn";
+    exprBtn.innerHTML = '<span class="ico">☺</span><span>表情 ' + currentExpressionNames().length + ' 个</span>';
+    exprBtn.title = "打开全量表情面板（Exp3 那套）";
+    exprBtn.addEventListener("click", function () { setExprOpen(!isExprOpen()); });
+    actionDock.appendChild(exprBtn);
+
+    list.forEach(function (item) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "action-btn";
+      btn.dataset.key = item.key;
+      btn.innerHTML = '<span class="ico">' + item.icon + '</span><span>' + item.label + '</span>';
+      btn.title = item.swap ? "在大小鲸鱼之间切换" : "点一下让鲸娘「" + item.label + "」";
+      btn.addEventListener("click", function () { runBoardAction(item); });
+      actionDock.appendChild(btn);
+    });
+  }
+
+  function setDockOpen(open) {
+    if (!actionDock) return;
+    actionDock.classList.toggle("is-open", !!open);
+    if (open) {
+      buildActionDock();        // 每次打开按当前模型重建，切过模型不会串
+      setExprOpen(false);       // 两个面板占同一个位置，开一个就关另一个
+    }
+  }
+  function isDockOpen() { return !!(actionDock && actionDock.classList.contains("is-open")); }
+
+  /* ==================================================================
+     全量表情面板：Exp3/ 里那套表情（大鲸鱼 24 个 = 23 个 exp3 + 默认）
+     ------------------------------------------------------------------
+     清单不手抄两份：运行时读当前模型的 settings.expressions（插件就是从这加载的，
+     所以列出来的名字一定能播）。EXP3_EXPRESSIONS 只是这份素材的快照，用于
+     settings 读不到时兜底 + 对不上时打印警告，方便排查文件是否没登记。
+     ================================================================== */
+  var exprDock = document.getElementById("expr-dock");
+  var exprGrid = document.getElementById("expr-grid");
+  var exprCount = document.getElementById("expr-count");
+  var exprClear = document.getElementById("expr-clear");
+
+  var EXP3_DIR = "Exp3";                      // 表情文件所在子目录（相对 whale_DS）
+  var EXP3_EXPRESSIONS = [
+    "体型1", "体型2", "兔牙", "前倾", "加载", "单片眼镜", "圈圈眼", "尾巴开关",
+    "屑屑眼", "流冷汗", "流泪", "爱心眼", "竖食指关", "竖食指开", "胸口衣服",
+    "脱鞋", "脸红", "裙子切换", "钢盆", "黑框眼镜", "黑脸", "默认体型", "＞＜",
+  ];
+  /* 这几个表情本身"变化很小"（脸红只改一点红晕、爱心眼只换瞳孔），
+     点的时候额外冒一串 DOM 爱心，让反馈肉眼可见。 */
+  var EXPR_LOVE = ["爱心眼", "脸红", "心跳", "love", "开心兴奋", "星星眼"];
+
+  function currentExpressionNames() {
+    var names = [];
+    try {
+      var list = (model.internalModel.settings && model.internalModel.settings.expressions) || [];
+      list.forEach(function (e) { if (e && e.Name) names.push(String(e.Name)); });
+    } catch (e) { /* 模型还没就绪 */ }
+    if (!names.length) {
+      names = (activeProfile && activeProfile.key === "big")
+        ? EXP3_EXPRESSIONS.slice()
+        : ["默认"];
+    }
+    return names;
+  }
+
+  function markActiveChip(name) {
+    if (!exprGrid) return;
+    var chips = exprGrid.children;
+    for (var i = 0; i < chips.length; i++) {
+      chips[i].classList.toggle("is-active", chips[i].textContent === name);
+    }
+  }
+
+  /* 表情名 → exp3 文件路径（就从模型自己的 settings 里取，不猜路径） */
+  function expressionFileOf(name) {
+    var file = null;
+    try {
+      var list = (model.internalModel.settings && model.internalModel.settings.expressions) || [];
+      list.forEach(function (e) {
+        if (!file && e && e.Name === name && e.File) file = String(e.File);
+      });
+    } catch (e) { /* 忽略 */ }
+    if (!file) {
+      // 兜底：大鲸鱼这套就是 Exp3/<名字>.exp3.json，小鲸鱼的在模型根目录
+      file = ((MODEL_FILE || "").indexOf("大肥鱼") >= 0)
+        ? EXP3_DIR + "/" + name + ".exp3.json"
+        : name + ".exp3.json";
+    }
+    return "/static/models/" + MODEL_DIR + "/" + file.split("/").map(encodeURIComponent).join("/");
+  }
+
+  var exp3Cache = {};
+  /* 直接把 exp3 里的参数写进 coreModel（一次，不每帧刷）
+     —— 为什么不走 model.expression()：这个 moc3 的表情全是 key1~key13 这类"开关参数"
+     （cdi3 里就叫 1.黑脸 / 4.爱心眼 / 7.脸红 …），插件的 ExpressionManager 在本机实测
+     拿不到写入结果（currentExpression 有 weight，但 key 值一直是 0），
+     而手写一次就能真的变脸，且 key 不是身体/物理输入参数，写一次不会和 physics3 打架。 */
+  function applyExp3Params(name) {
+    var url = expressionFileOf(name);
+    var cached = exp3Cache[url];
+
+    function write(json) {
+      if (!json) return;
+      var core = model && model.internalModel && model.internalModel.coreModel;
+      if (!core) return;
+      (json.Parameters || []).forEach(function (p) {
+        var id = p.Id || p.id;
+        if (!id) return;
+        var value = Number(p.Value === undefined ? p.value : p.Value);
+        if (!isFinite(value)) return;
+        var blend = (p.Blend || p.blend || "Add").toLowerCase();
+        try {
+          if (blend === "multiply") {
+            core.setParameterValueById(id, (core.getParameterValueById(id) || 1) * value);
+          } else if (blend === "overwrite") {
+            core.setParameterValueById(id, value);
+          } else {                        // Add（归位后基数是默认值，直接叠加）
+            core.setParameterValueById(id, (core.getParameterValueById(id) || 0) + value);
+          }
+        } catch (e) {
+          console.warn("[expr] 参数写入失败：" + id, e);
+        }
+      });
+      try { core.update(); } catch (e) { /* 忽略 */ }
+    }
+
+    if (cached) { write(cached); return Promise.resolve(cached); }
+
+    return fetch(url, { cache: "force-cache" })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (json) {
+        exp3Cache[url] = json;
+        write(json);
+        return json;
+      })
+      .catch(function (err) {
+        console.warn("[expr] 读取表情文件失败：" + name, err);
+      });
+  }
+
+  /* 切表情：先叫醒 → 归位（表情互斥，绝不允许两张脸叠成四眼）→ 只写这一张的开关 → 继续 Idle */
+  function applyExpressionByName(name) {
+    if (!ready || !model) {
+      console.warn("[expr] 模型还没就绪，先跳过「" + name + "」");
+      return;
+    }
+    var isDefault = !name || name === "默认";
+
+    ensureAwake(false);
+    resetModel();          // 归位：所有 key 参数回 0，等于"一张干净的脸"
+    playMotion("Idle");
+
+    if (!isDefault) {
+      applyExp3Params(name);
+      if (EXPR_LOVE.indexOf(name) >= 0) spawnBoardFx("hearts");   // 脸红/爱心眼变化小，补一层爱心
+    }
+
+    markActiveChip(isDefault ? "默认" : name);
+    console.info("[expr] 当前表情 → " + (name || "默认"));
+  }
+
+  function buildExpressionPanel() {
+    if (!exprGrid) return;
+    var names = currentExpressionNames();
+    exprGrid.innerHTML = "";
+
+    names.forEach(function (name) {
+      var chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "expr-chip";
+      chip.textContent = name;
+      chip.title = "切到「" + name + "」表情";
+      chip.addEventListener("click", function () { applyExpressionByName(name); });
+      exprGrid.appendChild(chip);
+    });
+
+    if (exprCount) exprCount.textContent = names.length;
+    markActiveChip(null);
+    console.info("[expr] 面板已生成，共 " + names.length + " 个表情");
+  }
+
+  function setExprOpen(open) {
+    if (!exprDock) return;
+    if (open) {
+      buildExpressionPanel();     // 每次打开重建：切过模型后清单不一样
+      if (exprGrid) exprGrid.scrollTop = 0;
+      if (actionDock) actionDock.classList.remove("is-open");
+    }
+    exprDock.classList.toggle("is-open", !!open);
+  }
+  function isExprOpen() { return !!(exprDock && exprDock.classList.contains("is-open")); }
+
+  if (exprClear) {
+    exprClear.addEventListener("click", function () {
+      applyExpressionByName("默认");
+      if (exprGrid) {
+        for (var i = 0; i < exprGrid.children.length; i++) exprGrid.children[i].classList.remove("is-active");
+      }
+    });
+  }
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && isExprOpen()) setExprOpen(false);
+  }, true);
+  document.addEventListener("mousedown", function (ev) {
+    if (!isExprOpen()) return;
+    if (exprDock && exprDock.contains(ev.target)) return;
+    if (ev.target && ev.target.closest && ev.target.closest("#action-dock")) return;
+    setExprOpen(false);
+  }, true);
+
+  window.petApplyExpression = applyExpressionByName;   // 控制台 / 聊天侧也能直接切表情
+  window.petExprList = currentExpressionNames;         // 自查：打印当前模型能播的表情名
+
+  /* 面板按钮统一走这里：先归位 → 表情 → 动作 → 到点归位回 Idle
+     关键点：叫醒时不要再自己播 Tap（withMotion=false），否则会和下面的动作抢，
+     后播的那段被判 false → 退回 Idle → 表现就是"点了没反应"。 */
+  /* ---------- 动作特效层：纯 CSS，2 秒后自动删 ----------
+     为什么要它：这皮的动作只动一点点（像素差 1~2%），肉眼几乎看不出来，
+     所以点按钮时额外冒爱心 / 气泡 / 💢 / ✦，让反馈立刻可见。 */
+  var FX_DEF = {
+    hearts:  { glyph: "♥", cls: "fx-heart",  count: 6 },
+    bubbles: { glyph: "",  cls: "fx-bubble", count: 8 },
+    anger:   { glyph: "💢", cls: "fx-anger", count: 5 },
+    spark:   { glyph: "✦", cls: "fx-spark",  count: 8 },
+  };
+
+  // 每种特效的出生位置（百分比，相对 fx-layer）
+  var FX_SPOT = {
+    hearts:  { left: [24, 76], top: [46, 68] },
+    bubbles: { left: [20, 80], top: [58, 78] },
+    anger:   { left: [52, 82], top: [16, 34] },
+    spark:   { left: [22, 78], top: [30, 58] },
+  };
+
+  function rand(min, max) { return min + Math.random() * (max - min); }
+
+  var lastFxAt = 0;               // 节流：100ms 内只放一批特效
+
+  function spawnBoardFx(kind) {
+    var def = FX_DEF[kind];
+    var layer = document.getElementById("fx-layer");
+    if (!def || !layer) return;
+
+    // 1) 节流：连点喂饭/连发消息时不至于把屏幕糊满
+    var now = Date.now();
+    if (now - lastFxAt < 100) return;
+    lastFxAt = now;
+
+    // 2) 兜底清场：万一有节点没被回收，超过 60 个就先把最老的删掉
+    if (layer.childElementCount > 60) {
+      var stale = layer.querySelectorAll(".fx");
+      for (var s = 0; s < stale.length - 40; s++) stale[s].remove();
+    }
+
+    var spot = FX_SPOT[kind] || FX_SPOT.hearts;
+
+    for (var i = 0; i < def.count; i++) {
+      var el = document.createElement("span");
+      el.className = "fx " + def.cls;
+      if (def.glyph) el.textContent = def.glyph;
+      el.style.left = rand(spot.left[0], spot.left[1]).toFixed(1) + "%";
+      el.style.top = rand(spot.top[0], spot.top[1]).toFixed(1) + "%";
+      el.style.fontSize = (kind === "anger" ? rand(18, 30) : rand(14, 24)).toFixed(0) + "px";
+      el.style.animationDelay = (i * 0.07).toFixed(2) + "s";
+      if (kind === "bubbles") {
+        var d = rand(9, 20).toFixed(0);
+        el.style.width = d + "px";
+        el.style.height = d + "px";
+      }
+      layer.appendChild(el);
+      // 动画结束就该消失了；再加一层兜底 timer，防止 animationend 没触发时残留
+      (function (node) {
+        node.addEventListener("animationend", function () { node.remove(); });
+        setTimeout(function () { if (node.parentNode) node.remove(); }, 2400);
+      })(el);
+    }
+  }
+
+  // 蹦一下：给画布加个 class 触发一次上下位移，1 秒后摘掉
+  function hopModel() {
+    var box = document.getElementById("live2d-container");
+    if (!box) return;
+    box.classList.remove("is-hopping");
+    // 强制回流，保证连续点两次都能重新播
+    void box.offsetWidth;
+    box.classList.add("is-hopping");
+    setTimeout(function () { box.classList.remove("is-hopping"); }, 900);
+  }
+
+  function runBoardAction(item) {    if (!item) return;
+    if (item.swap) { switchModel(); return; }
+    if (!ready || !model) {
+      console.warn("模型还没加载好，动作 [" + (item.label || item.key) + "] 先跳过");
+      return;
+    }
+
+    /* 整段包在 try 里：之前有过"动作播了但界面没变"，最后发现是链子中间抛错被 Promise 吞掉。
+       这里把每一步都打出来（[board] 开头），F12 一看就知道卡在哪一步。 */
+    try {
+      console.info("[board] 按钮 " + item.key + " → 动作候选 " + JSON.stringify(item.motion || null));
+
+      // 先叫醒（只补睁眼），再 FORCE 清场：所有旧动作、旧表情、旧道具全清掉
+      ensureAwake(false);
+      resetModel();
+      if (motionTimer) { clearTimeout(motionTimer); motionTimer = null; }
+
+      // 只有"写字"这类明确要道具的动作才把桌面那一套点亮（其余动作保持干净）
+      if (item.props) showPointScene(true, item.props === "pen");
+
+      // 表情：候选链里挑当前模型真有的那个
+      if (item.expr) playFirstExpression(item.expr);
+
+      // 动作：item.motion → profile 里这条按钮的默认动作 → profile 的兜底动作
+      // 「写字」这种纯道具动作不播 motion（否则会顺手播个 Tap，把'只有道具'的效果搅乱）
+      var played = false;
+      if (!item.props) {
+        var cands = [item.motion];
+        if (activeProfile && activeProfile.actionMotion) cands.push(activeProfile.actionMotion[item.key]);
+        cands.push(activeProfile && activeProfile.fallbackMotion);
+        for (var i = 0; i < cands.length; i++) {
+          if (!cands[i]) continue;
+          console.info("[board] 尝试动作组 [" + cands[i] + "] → " + (hasMotion(cands[i]) ? "模型里有" : "模型里没有"));
+          if (playMotion(cands[i], 5200)) { played = true; console.info("[board] 已发出：" + cands[i]); break; }
+        }
+      }
+      if (!played && !item.props) {
+        console.warn("动作 [" + (item.label || item.key) + "] 播放失败，模型缺少该动作组（现有：" + motionGroupsOf(model).join(" / ") + "）");
+      }
+
+      // DOM 特效：动作本身幅度小，靠这一层让"有反应"一眼看见
+      if (item.fx) spawnBoardFx(item.fx);
+      if (item.hop) hopModel();
+
+      // 归位时机要晚于动作本身的时长（Tap 4.77s / 自拍 2.4s），否则动作正播着就被 Reset 掐断，
+      // 看起来就像"点了没反应"。5200ms 与 playMotion 的 backMs 对齐。
+      if (holdTimer) clearTimeout(holdTimer);
+      holdTimer = setTimeout(function () {
+        if (!ready || !model) return;
+        resetModel();
+        playMotion("Idle");
+      }, HOLD_MS);
+    } catch (err) {
+      console.error("[board] 按钮 " + (item && item.key) + " 执行异常：", err);
+    }
+  }
+
+  window.petToggleDock = function () { setDockOpen(!isDockOpen()); };
+  window.petCloseDock = function () { setDockOpen(false); };
+
+  /* ---------- 自检工具（F12 里敲一行就能用） ----------
+     window.petSelfTest()   依次把每个动作组播 1.2 秒，返回每组的成功/失败
+     window.petMotionTable() 打印当前模型的真实动作组与表情名（console.table）
+     window.petBoardMap()   打印侧边栏每个按钮最终会落到哪个动作组/表情 */
+  function dumpMotionTable() {
+    if (!model || !model.internalModel) return null;
+    var im = model.internalModel;
+    var defs = (im.motionManager && im.motionManager.definitions) || {};
+    var rows = Object.keys(defs).map(function (name) {
+      var list = defs[name] || [];
+      return {
+        动作组: name,
+        条数: list.length,
+        时长秒: list.map(function (m) { return m && m.duration ? +m.duration.toFixed(2) : null; }).join(" / ")
+      };
+    });
+    console.info("[selfcheck] " + activeProfile.label + " 的动作组（共 " + rows.length + " 组）");
+    try { console.table(rows); } catch (e) {}
+    console.info("[selfcheck] 表情（共 " + expressionNamesOf(model).length + " 个）：" + expressionNamesOf(model).join(" / "));
+    return rows;
+  }
+
+  function boardMap() {
+    var out = [];
+    (typeof ACTION_BOARD !== "undefined" ? ACTION_BOARD : []).forEach(function (item) {
+      var motion = item.motion || (activeProfile.actionMotion && activeProfile.actionMotion[item.key]) || activeProfile.fallbackMotion;
+      out.push({
+        按钮: item.label || item.key,
+        key: item.key,
+        动作组: motion || "(只播表情)",
+        模型里有: motion ? (hasMotion(motion) ? "有" : "没有") : "-",
+        表情: (item.expr || []).join(" / ") || "(无)"
+      });
+    });
+    return out;
+  }
+
+  window.petSelfTest = function () {
+    var groups = motionGroupsOf(model);
+    var report = [];
+    var i = 0;
+    return new Promise(function (resolve) {
+      function step() {
+        if (i >= groups.length) { resolve(report); return; }
+        var g = groups[i++];
+        var ok = playMotion(g, 1200);
+        report.push({ 动作组: g, 发起: ok, 当前: (model.internalModel.motionManager.state || {}).currentGroup });
+        setTimeout(step, 1300);
+      }
+      step();
+    });
+  };
+  window.petMotionTable = dumpMotionTable;
+  window.petBoardMap = function () { var rows = boardMap(); try { console.table(rows); } catch (e) {} return rows; };
+
+  /* ==================================================================
+     滚轮缩放（0.5x ~ 2.0x，每格 5%）
+     ------------------------------------------------------------------
+     没有改 app.stage.scale：stage 缩放会把容器里的所有子对象一起缩，
+     fit() 的贴合计算会算错、贴图也会糊。改成 fit() 里乘一个用户系数，
+     模型永远是"按容器贴好 × 用户缩放"。 */
+  var ZOOM_MIN = 0.5, ZOOM_MAX = 2.0, ZOOM_STEP = 0.05;
+  var userZoom = 1;
+  var zoomToastTimer = null;
+
+  function showZoomToast() {
+    if (!zoomToast) return;
+    zoomToast.textContent = "缩放 " + Math.round(userZoom * 100) + "%";
+    zoomToast.classList.add("is-on");
+    if (zoomToastTimer) clearTimeout(zoomToastTimer);
+    zoomToastTimer = setTimeout(function () { zoomToast.classList.remove("is-on"); }, 900);
+  }
+
+  function applyZoom(action) {                 // "in" / "out" / "reset"
+    var next = action === "reset" ? 1
+             : (action === "in" ? userZoom + ZOOM_STEP : userZoom - ZOOM_STEP);
+    next = Math.round(next * 100) / 100;
+    next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next));
+    userZoom = next;
+    fit();
+    showZoomToast();
+    try { localStorage.setItem("pet.zoom", String(userZoom)); } catch (e) {}
+  }
+  window.petZoom = applyZoom;
+
+  /* 滚轮缩放只认画布：侧边栏 / 表情面板 / 状态条 / 聊天区滚轮一律不缩放。
+     面板自己还会 stopPropagation（见 installWheelGuards），双保险，
+     免得有些浏览器把 wheel 直接派发到 window 上。 */
+  function inZoomZone(el) {
+    if (!el || !el.closest) return false;
+    return !!el.closest("#live2d-container");
+  }
+
+  window.addEventListener("wheel", function (ev) {
+    if (!inZoomZone(ev.target)) return;      // 面板里滚 → 只滚面板，别动模型
+    ev.preventDefault();
+    applyZoom(ev.deltaY < 0 ? "in" : "out");
+  }, { passive: false });
+
+  /* 给所有 UI 面板挂一层"滚轮不外泄"的护栏：
+     - stopPropagation：滚轮事件到此为止，不冒泡到 window 的缩放逻辑
+     - 不 preventDefault：面板内部该滚还是滚（聊天记录、表情列表）
+     注意**不能**把 .pet-panel 列进来——它是画布的祖先，挡住它等于把"画布滚轮缩放"也挡死。 */
+  function installWheelGuards() {
+    var panels = document.querySelectorAll(
+      ".action-dock, .chat-panel, .chat-log, .stat-panel, .btn-row, .panel-head, .expr-dock, .pet-bottom"
+    );
+    Array.prototype.forEach.call(panels, function (el) {
+      el.addEventListener("wheel", function (ev) { ev.stopPropagation(); }, { passive: true });
+    });
+  }
+
+  /* Electron 右键菜单（preload 画的那个）通过 postMessage 来要缩放 / 面板 */
+  window.addEventListener("message", function (ev) {
+    var d = ev.data;
+    if (!d || d.source !== "pet-shell") return;
+    if (d.type === "zoom") applyZoom(d.action === "reset" ? "reset" : (d.action === "in" ? "in" : "out"));
+    if (d.type === "dock") setDockOpen(d.action === "open");
+  });
+
+  try {
+    var savedZoom = parseFloat(localStorage.getItem("pet.zoom"));
+    if (savedZoom >= ZOOM_MIN && savedZoom <= ZOOM_MAX) userZoom = savedZoom;
+  } catch (e) {}
+
+  /* 调试用：控制台可查 __pet.model / __pet.expressions()，排查表情名字对不上用 */
+  window.__pet = {
+    get model() { return model; },
+    /* 排查映射用：当前生效的情绪→表情表、动作→动作组表，以及映射文件原始内容 */
+    mapping: function () {
+      return {
+        file: EMOTION_MAPPING_URL,
+        loaded: !!emotionMapping,
+        emotions: Object.assign({}, EMOTION_EXPRESSION),
+        actions: Object.assign({}, ACTION_EXPRESSION),
+        motions: Object.assign({}, ACTION_MOTION),
+        rest: REST_EXPRESSION,
+      };
+    },
+    reloadMapping: function () { return loadEmotionMapping(); },
+    expressions: function () {
+      var s = model && model.internalModel && model.internalModel.settings;
+      return s && s.expressions ? s.expressions.map(function (e) { return e.Name; }) : [];
+    },
+    motions: function () {
+      var s = model && model.internalModel && model.internalModel.settings;
+      return s && s.motions ? Object.keys(s.motions) : [];
+    },
+    /* 排查待机用：idle 组名、物理有没有加载、呼吸摆动有没有挂上 */
+    idle: function () {
+      var im = model && model.internalModel;
+      if (!im) return null;
+      return {
+        idleGroup: im.motionManager && im.motionManager.groups && im.motionManager.groups.idle,
+        physics: !!im.physics,
+        sway: !!im.__idleLoop,
+        physicsFile: im.settings && im.settings.physics ? im.settings.physics : "(model3.json 没写 Physics)"
+      };
+    }
+  };
+
+  /* ================= 窗口拖拽 + 拖起来就哭 =================
+     背景：Electron 窗口没有标题栏，拖拽只能自己做。
+       · 不用 -webkit-app-region：那样 DOM 收不到 mousedown/mousemove，
+         "拖起来 → 哭"这件事根本触发不了。所以改成自己搬窗口：
+         页面上报按下/移动/松开 → 主进程按光标位置 setPosition。
+       · 触发点（preload 的 DRAG_ZONE 决定）：整块模型画布（按住模型身体拖）
+         + 按钮行里的「✥ 拖动」胶囊 + 右键拖 / Alt+左键 兜底。
+       · 超过 3px 才算"开始拖动"，纯点一下模型不会哭。
+       · 浏览器里没有 window.petDesktop，整段自动失效，网页照常用。
+
+     情绪绑定（用户要的核心）：
+       拖起来 → 停 Idle → 播"哭"表情（找不到就依次退 悲伤/流泪）
+       松手   → 擦掉哭脸 → 播"擦眼泪/拍拍胸口"（没有就 Tap）→ 回 Idle */
+
+  /* 拖拽时的"难过"表现，按模型分开配：
+       · 小鲸鱼 c_0120：表情「哭」+ 自带泪参数（ParamCheek15=1眼泪、23=泪痕）
+       · 大鲸鱼 大肥鱼：只用「＞＜」这种委屈脸，不流泪（它的泪参数实测无反应，
+         放大后硬加泪会流到屏幕外，很难看） */
+  var CRY_PROFILES = {
+    "c_0120.model3.json": {
+      expressions: ["哭", "哭泣", "悲伤"],
+      params: { ParamCheek15: 1, ParamCheek23: 1 }
+    },
+    "大肥鱼.model3.json": {
+      expressions: ["默认"],
+      params: {
+        ParamEyeLOpen: 0.2, ParamEyeROpen: 0.2,     // 眼皮半阖
+        ParamBrowLY: -0.8, ParamBrowRY: -0.8,       // 眉尾下垂
+        ParamBrowLForm: -1, ParamBrowRForm: -1,
+        ParamMouthForm: -0.6                        // 嘴角往下
+      }
+    }
+  };
+  var CRY_EXPRESSIONS = ["哭", "哭泣", "悲伤", "＞＜"];   // 找不到模型专属配置时的兜底
+  var PAT_MOTIONS = ["擦眼泪", "拍拍胸口", "拍胸口", "Tap"];
+  var PAT_HOLD_MS = 2200;
+
+  var dragCrying = false;
+
+  function petDesktop() {
+    return window.petDesktop || null;
+  }
+
+  /* 从当前模型的表情/动作组里挑第一个真实存在的名字 */
+  function firstExistingExpression(names) {
+    if (!ready || !model || !model.internalModel) return "";
+    var list = (model.internalModel.settings && model.internalModel.settings.expressions) || [];
+    var have = {};
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i].Name || list[i].name;
+      if (n) have[n] = true;
+    }
+    for (var j = 0; j < names.length; j++) if (have[names[j]]) return names[j];
+    return "";
+  }
+
+  function firstExistingMotion(names) {
+    if (!ready || !model || !model.internalModel) return "";
+    var groups = (model.internalModel.settings && model.internalModel.settings.motions) || {};
+    for (var i = 0; i < names.length; i++) if (groups[names[i]] && groups[names[i]].length) return names[i];
+    return "";
+  }
+
+  /* ---------- 开始拖：停待机 → 哭 ---------- */
+  function beginDragCry() {
+    if (!ready || !model) return;
+    if (dragCrying) return;
+    dragCrying = true;
+
+    var im = model.internalModel;
+    var mm = im && im.motionManager;
+
+    // 1) 停掉正在播的动作，并暂时取消待机循环（否则 5 秒看门狗会把 Idle 拽回来）
+    try { if (mm && mm.stopAllMotions) mm.stopAllMotions(); } catch (e) {}
+    try { if (mm && mm.groups) mm.groups.idle = ""; } catch (e) {}
+
+    // 2) 难过：按模型取专属表情（小鲸鱼「哭」，大鲸鱼「＞＜」）
+    var cfg = cryProfileFor(model);
+    var cry = firstExistingExpression((cfg && cfg.expressions) || CRY_EXPRESSIONS);
+    if (cry) {
+      playExpressionByName(cry);
+    } else {
+      // 连难过表情都没有：退而求其次，用一个"委屈"的动作示意一下
+      playMotion(firstExistingMotion(["Tap", "自拍简单"]) || "Tap", 0);
+    }
+
+    document.documentElement.classList.add("dragging");
+    startCryParams();
+    console.info("[drag] 开始拖拽 → 难过（" + (cry || "无表情，用动作代替") + "）");
+  }
+
+  /* ---------- 按模型的难过配置 ----------
+     小鲸鱼 c_0120 的泪是模型自带参数：`ParamCheek15` = 1眼泪、`ParamCheek23` = 泪痕；
+                    `ParamCheek20` 是"眼睛变白圈"的呆脸，别开。
+     这些参数每帧都会被表情/物理冲掉，所以挂在 beforeModelUpdate 里逐帧写。
+     大鲸鱼没有可用泪参数（key2/LCry/RCry 实测全无反应），只给委屈表情，不流泪。 */
+  var cryParamHook = null;
+
+  function cryProfileFor(m) {
+    if (!m || !m.internalModel) return null;
+    var url = (m.internalModel.settings && m.internalModel.settings.url) || "";
+    try { url = decodeURIComponent(url); } catch (e) {}   // 中文文件名在 settings.url 里是 %E5%A4%A7... 编码的
+    for (var k in CRY_PROFILES) {
+      if (url.indexOf(k) >= 0) return CRY_PROFILES[k];
+    }
+    return null;
+  }
+
+  function startCryParams() {
+    stopCryParams();
+    var cfg = cryProfileFor(model);
+    var vals = cfg && cfg.params;
+    if (!vals) return;
+    var im = model.internalModel;
+    var cm = im.coreModel;
+    cryParamHook = function () {
+      for (var k in vals) {
+        try { cm.setParameterValueById(k, vals[k]); } catch (e) {}
+      }
+    };
+    im.on("beforeModelUpdate", cryParamHook);
+    console.info("[drag] 已挂上模型泪参数：" + Object.keys(vals).join(","));
+  }
+
+  function stopCryParams() {
+    if (cryParamHook && model && model.internalModel) {
+      try { model.internalModel.off("beforeModelUpdate", cryParamHook); } catch (e) {}
+    }
+    cryParamHook = null;
+  }
+
+  /* ---------- 松手：擦眼泪 → 拍拍胸口 → 回 Idle ---------- */
+  function endDragCry() {
+    document.documentElement.classList.remove("dragging");
+    stopCryParams();
+    if (!dragCrying) return;
+    if (!ready || !model) { dragCrying = false; return; }
+
+    // 1) 把哭脸擦掉（"默认"是这套模型的归位表情）
+    playExpressionByName(firstExistingExpression(["默认", "neutral"]) || "");
+
+    // 2) 擦眼泪 / 拍拍胸口：没有就退到 Tap（打招呼动作，也像"缓过来了"）
+    var pat = firstExistingMotion(PAT_MOTIONS);
+    if (pat) playMotion(pat, PAT_HOLD_MS);
+
+    // 3) 动作播完把待机循环还回去（playMotion 的 backMs 到点会播 Idle）
+    setTimeout(function () {
+      dragCrying = false;
+      var mm = model && model.internalModel && model.internalModel.motionManager;
+      try { if (mm && mm.groups) mm.groups.idle = "Idle"; } catch (e) {}
+      if (!pat) playMotion("Idle");
+      console.info("[drag] 拖拽结束 → 恢复待机");
+    }, pat ? PAT_HOLD_MS - 100 : 600);
+  }
+
+  /* 拖拽的"物理动作"由 preload 统一处理（右键拖 / Alt+左键 / 画布 / 拖动胶囊都走它）。
+     两条通道都接：
+       ①主进程 ipc（pet:cry）——权威，失焦、被系统拖拽抢事件都不影响；
+       ②shell 的 postMessage——网页里（非 Electron）或旧 preload 的兜底。
+     beginDragCry / endDragCry 自己是幂等的，重复收到不会抖。 */
+  function installDragBridge() {
+    var viaIpc = false;
+    if (window.petDesktop && typeof window.petDesktop.onCry === "function") {
+      try {
+        window.petDesktop.onCry(function (dragging) {
+          viaIpc = true;
+          if (dragging) beginDragCry();
+          else endDragCry();
+        });
+      } catch (e) { /* 老 preload 没这个接口，走 postMessage */ }
+    }
+    window.addEventListener("message", function (ev) {
+      var d = ev.data;
+      if (!d || d.source !== "pet-shell" || d.type !== "drag") return;
+      if (viaIpc) return;   // 主进程已经在报了，别重复触发（end 会提前擦眼泪）
+      if (d.action === "start") beginDragCry();
+      else if (d.action === "end") endDragCry();
+    });
+  }
+
+  /* 拖拽把手：让键盘用户也能"按住拖动"（Tab 到它 + 空格/Enter 没用，
+     真正拖窗口还是要鼠标按住；这里只给它按下时的视觉反馈） */
+  function installDragPill() {
+    var pill = document.getElementById("drag-pill");
+    if (!pill) return;
+    pill.addEventListener("mousedown", function () {
+      pill.style.transform = "scale(0.97)";
+    });
+    document.addEventListener("mouseup", function () {
+      pill.style.transform = "";
+    });
+  }
+
+  /* ---------- 贴合容器：缩放 + 居中 ---------- */
+  function fit() {
+    if (!model) return;
+    var w = container.clientWidth;
+    var h = container.clientHeight;
+    if (!w || !h) return;
+
+    // 用 internalModel 的原始画布尺寸算缩放；model.width 会随 scale 变，拿它当分母会算错
+    var nw = (model.internalModel && model.internalModel.width) || 1;
+    var nh = (model.internalModel && model.internalModel.height) || 1;
+    // 先按容器贴好，再乘用户滚轮缩放（0.5~2.0），两者互不干扰
+    var scale = Math.min(w / nw, h / nh) * 0.98 * userZoom;
+
+    model.scale.set(scale);
+    if (model.anchor) model.anchor.set(0.5, 0.5);
+    // 稍微往下压一点：模型自己身上有透明留白，居中会显得悬在半空，
+    // 往下挪 12% 的剩余空间，看着像"站在状态条上"。
+    var mh = nh * scale;
+    model.position.set(w / 2, h / 2 + Math.max(0, h - mh) * 0.12);
+  }
+
+  function resize() {
+    if (!app) return;
+    // 换显示器 / 改 Windows 缩放后 devicePixelRatio 会变，
+    // 这里重新对齐一次，否则画布还按老分辨率渲染 → 糊。
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (app.renderer.resolution !== dpr) {
+      try { app.renderer.resolution = dpr; } catch (e) { /* 极个别驱动会拒绝，忽略即可 */ }
+    }
+    app.renderer.resize(
+      Math.max(1, container.clientWidth),
+      Math.max(1, container.clientHeight)
+    );
+    fit();
+  }
+
+  /* DPR 变化不会触发 ResizeObserver（尺寸没变），单独盯一下 */
+  function watchDpr() {
+    if (!window.matchMedia) return;
+    var mq = null;
+    function onChange() { resize(); bind(); }
+    function bind() {
+      if (mq) {
+        if (mq.removeEventListener) mq.removeEventListener("change", onChange);
+        else if (mq.removeListener) mq.removeListener(onChange);
+      }
+      mq = window.matchMedia("(resolution: " + (window.devicePixelRatio || 1) + "dppx)");
+      if (mq.addEventListener) mq.addEventListener("change", onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+    bind();
+  }
+
+  /* ---------- 舞台：PIXI 应用 + 透明背景 ---------- */
+  function createStage() {
+    app = new PIXI.Application({
+      width:  Math.max(1, container.clientWidth),
+      height: Math.max(1, container.clientHeight),
+      backgroundAlpha: 0,
+      antialias: true,
+      autoDensity: true,
+      resolution: Math.min(window.devicePixelRatio || 1, 2)
+    });
+    container.appendChild(app.view);
+
+    if (window.ResizeObserver) {
+      new ResizeObserver(resize).observe(container);
+    } else {
+      window.addEventListener("resize", resize);
+    }
+    window.addEventListener("resize", resize);
+    watchDpr();
+  }
+
+  /* ---------- 模型加载：多个地址依次尝试 ---------- */
+  async function loadModel() {
+    var lastError = null;
+    for (var i = 0; i < MODELS.length; i++) {
+      try {
+        return await PIXI.live2d.Live2DModel.from(MODELS[i], {
+          autoInteract: true,   // 视线跟随鼠标
+          autoUpdate: true
+        });
+      } catch (err) {
+        lastError = err;
+        console.warn("[live2d] 模型地址不可用，换下一个：", MODELS[i], err && err.message);
+      }
+    }
+    throw lastError || new Error("没有可用的模型地址");
+  }
+
+  async function boot() {
+    if (!window.Promise) { fail("浏览器太旧，不支持异步加载"); return; }
+
+    try {
+      await loadFirst(SRC_CORE, function () { return !!window.Live2DCubismCore; }, "Cubism Core");
+    } catch (err) {
+      return fail("Live2D 内核（Cubism Core）加载失败：网络不通或被拦截", err);
+    }
+
+    try {
+      await loadFirst(SRC_PIXI, function () { return !!window.PIXI && !!PIXI.Application; }, "PIXI");
+    } catch (err) {
+      return fail("PIXI 加载失败：网络不通或被拦截", err);
+    }
+
+    try {
+      await loadFirst(SRC_PLUGIN, function () {
+        return !!(window.PIXI && PIXI.live2d && PIXI.live2d.Live2DModel);
+      }, "Live2D 插件");
+    } catch (err) {
+      return fail("Live2D 插件加载失败：网络不通，或 PIXI 版本不匹配（需要 v6）", err);
+    }
+
+    // PIXI v7 与插件 0.4 不兼容，提前说清楚，省得排查半天
+    if (PIXI.VERSION && String(PIXI.VERSION).charAt(0) !== "6") {
+      return fail("PIXI 版本是 " + PIXI.VERSION + "，插件 0.4 只支持 v6");
+    }
+
+    try {
+      createStage();
+    } catch (err) {
+      return fail("PIXI 初始化失败（浏览器可能禁用了 WebGL）", err);
+    }
+
+    try {
+      model = await loadModel();
+      app.stage.addChild(model);
+      model.anchor.set(0.5, 0.5);
+      suppressArtifactDrawables(model);      // 掐掉大鲸鱼鼻子上的黑块图元
+      fit();
+
+      // 占位图先留着：里面是"正在唤醒鲸娘…"，等后端也通了再由 wakeSequence() 收起来
+      container.style.borderStyle = "none";
+
+      // 按 MODEL_FILE 判断当前是哪一套（两套随时可以用"一键变身"互切）
+      applyProfile(MODEL_FILE === PROFILES.big.file ? PROFILES.big : PROFILES.small);
+      loadEmotionMapping();   // 外置映射表：晚到也没事，到了会重新 applyProfile 一次
+      buildActionDock();      // 动作面板按钮按当前模型生成（面板没开也先备好）
+
+      ready = true;
+      console.info("[live2d] 模型已就绪：" + activeProfile.label);
+      dumpMotionTable();      // 把模型里真实的动作组/表情名打到控制台，排查时不用猜
+
+      // 先记下各开关参数的初始值（道具开关记 0），之后每次换情绪都靠它把道具归位
+      captureRestParams();
+
+      // onload 立刻强制一次完整归位：参数写 0 + 桌面道具部件透明度压 0，
+      // 否则模型自带默认是 point=1（握板的手+写字板+笔）加桌面巴菲，刚打开就一身道具
+      resetModel();
+
+      installIdleLoop();     // 待机循环 + 呼吸：让大鲸鱼的身体和头发真的会动
+
+      if (switchBtn) switchBtn.title = "当前：" + activeProfile.label;
+
+      // 唤醒流程：模型好了还要等后端，然后睁眼 + 开心表情 + 打招呼 + 自动回 Idle
+      wakeSequence();
+
+      // 加载期间攒下的情绪，现在补播
+      if (pending) {
+        var p = pending;
+        pending = null;
+        playEmotion(p.emotion, p.action);
+      }
+    } catch (err) {
+      // 把试过的地址也写出来：换模型时最常见的错就是目录名/文件名写错，
+      // 光看 "Network error" 根本定位不了。
+      fail("模型加载失败：" + (err && err.message ? err.message : "未知错误")
+           + "｜试过：" + MODELS.join(" , ")
+           + "｜检查 static/models/" + (MODEL_QUERY || MODEL_DIR + "/" + MODEL_FILE), err);
+    }
+  }
+
+  installDragBridge();   // 接 preload 的拖拽开关：拖起来哭，松手擦眼泪（浏览器里无副作用）
+  installDragPill();
+  installWheelGuards();  // 面板里滚轮不外泄，别把模型缩放了
+  boot();
+})();
+</script>
+</body>
+</html>
