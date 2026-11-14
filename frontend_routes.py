@@ -13,6 +13,8 @@
    这两个接口仍然由你原来的代码处理。
 """
 
+import sys
+import os
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -20,7 +22,15 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 # index.html 与本文件同级；如果放在 static/ 之类目录，改这一行即可
-BASE_DIR = Path(__file__).resolve().parent
+_APP_DIR = Path(
+    (os.environ.get("PET_ROOT") or "").strip()
+    or os.path.dirname(os.path.abspath(
+        sys.executable if getattr(sys, "frozen", False) else __file__
+    ))
+)
+# 冻结成 exe（PyInstaller）后，__file__ 指向临时解包目录，配置和网页都在 exe 旁边，
+# 所以统一按"exe 所在目录"找文件；直接跑 .py 时就是本文件所在目录。
+BASE_DIR = _APP_DIR
 INDEX_FILE = BASE_DIR / "index.html"
 # 静态资源（Live2D 模型、贴图、动作文件）。目录不存在就跳过挂载，不影响启动。
 STATIC_DIR = BASE_DIR / "static"

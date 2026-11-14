@@ -82,3 +82,13 @@ _*.png
 # 模型加密备份产物
 backups/
 *.7z
+
+# 设置面板改人设时自动留的备份（万一误改能翻回去，但同样不该进仓库）
+PERSONA_LOAD.txt.bak.*
+build_backend/
+dist_backend/
+electron/dist*/
+*.backup
+*.backup.txt
+_served.html
+clean_for_opensource.py

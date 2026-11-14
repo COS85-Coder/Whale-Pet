@@ -15,8 +15,8 @@ prompt_engine.py —— 第二步：动态 Prompt + 情绪解析
   · 解析必须容错：小模型/不同供应商不保证只吐 JSON，正则和括号配平都要有，
     否则整条 QQ 消息会丢。
 """
-
 from __future__ import annotations
+
 
 import ast
 import json
@@ -66,6 +66,54 @@ ACTION_HOTKEYS: dict[str, str] = {
     "eat": "Action_Eat",
     "none": "",
 }
+
+# 模型里真实存在的动作组（2.0 起大模型直接吐这些名字，前端按下标播）
+MOTIONS: tuple[str, ...] = (
+    "Idle", "Tap_Nod", "Action_Shake", "Action_LookAround", "Action_Jump",
+    "Action_Droop", "none",
+)
+
+# 旧的动作标签 -> 新动作组（VTS 热键仍用旧名，别动 ACTION_HOTKEYS）
+ACTION_TO_MOTION: dict[str, str] = {
+    "nod": "Tap_Nod", "shake_head": "Action_Shake", "tilt_head": "Tap_Nod",
+    "wave": "Action_Jump", "clap": "Action_Jump", "cover_face": "Action_Droop",
+    "look_away": "Action_LookAround", "stretch": "Action_Jump", "yawn": "Action_Droop",
+    "eat": "Idle", "none": "none",
+}
+
+# 反向表：模型输出动作组名时，VTS 那边该按哪个热键
+MOTION_TO_ACTION: dict[str, str] = {
+    "Idle": "none", "none": "none",
+    "Tap_Nod": "nod", "Action_Shake": "shake_head",
+    "Action_LookAround": "look_away", "Action_Jump": "wave",
+    "Action_Droop": "yawn",
+}
+
+MOTION_ALIASES: dict[str, str] = {
+    "idle": "Idle", "wait": "Idle", "默认": "Idle",
+    "nod": "Tap_Nod", "点头": "Tap_Nod", "tap": "Tap_Nod", "tap_nod": "Tap_Nod",
+    "shake": "Action_Shake", "摇头": "Action_Shake", "shake_head": "Action_Shake",
+    "look": "Action_LookAround", "左右看": "Action_LookAround",
+    "lookaround": "Action_LookAround", "look_around": "Action_LookAround",
+    "jump": "Action_Jump", "跳": "Action_Jump", "wave": "Action_Jump",
+    "droop": "Action_Droop", "低落": "Action_Droop", "yawn": "Action_Droop",
+    "无": "none", "没有": "none",
+}
+
+
+def canonical_motion(value: Any) -> str:
+    """把任意写法归一成模型真实动作组名；认不出就 none。"""
+    if not isinstance(value, str):
+        return "none"
+    key = value.strip().strip('"\'。，,.!！?？')
+    if key in MOTIONS:
+        return key
+    low = key.lower()
+    if low in MOTION_ALIASES:
+        return MOTION_ALIASES[low]
+    old = canonical_action(key)
+    return ACTION_TO_MOTION.get(old, "none")
+
 
 # 别名：模型偶尔输出中文或同义词，统一归一到上面那套
 EMOTION_ALIASES: dict[str, str] = {
@@ -283,7 +331,7 @@ PROMPT_TEMPLATE = """{persona}
 {{"reply": "回复文本", "emotion": "happy", "action": "nod"}}
 - emotion 只能取：{emotions}
 - action 只能取：{actions}
-示例：{{"reply": "哼，才不是特意等你的。", "emotion": "shy", "action": "look_away"}}"""
+示例：{{"reply": "哼，才不是特意等你的。", "emotion": "shy", "action": "Action_LookAround"}}"""
 
 
 def persona_source() -> dict[str, Any]:
@@ -324,7 +372,7 @@ def build_prompt(
         voice=voice_text,
         state_line=state_sentence(state).strip(),
         emotions=" / ".join(EMOTIONS),
-        actions=" / ".join(ACTIONS),
+        actions=" / ".join(MOTIONS),
     )
 
 
@@ -426,7 +474,7 @@ def parse_reply(text: str) -> dict[str, Any]:
         return {
             "reply": reply,
             "emotion": canonical_emotion(data.get("emotion")),
-            "action": canonical_action(data.get("action")),
+            "action": canonical_motion(data.get("action")),
             "ok": True,
             "raw": raw,
         }

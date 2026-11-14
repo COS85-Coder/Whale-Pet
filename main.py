@@ -40,15 +40,26 @@ NapCat 侧：上报地址 http://127.0.0.1:8080/napcat
 
 环境变量见 .env.example，代码里没有任何硬编码的密钥 / QQ 号 / 端口。
 """
-
 from __future__ import annotations
+
+
+import sys
+import os
 
 from pathlib import Path
 
 # 必须在 import llm_client 之前：它在 import 时就读 LLM_API_KEY。
 # 读 .env 的逻辑统一在 env_loader（环境变量为空也会被 .env 覆盖，
 # 不然系统里残留一个空 LLM_API_KEY 就会一直 Mock）。
-BASE_DIR = Path(__file__).resolve().parent
+_APP_DIR = Path(
+    (os.environ.get("PET_ROOT") or "").strip()
+    or os.path.dirname(os.path.abspath(
+        sys.executable if getattr(sys, "frozen", False) else __file__
+    ))
+)
+# 冻结成 exe（PyInstaller）后，__file__ 指向临时解包目录，配置和网页都在 exe 旁边，
+# 所以统一按"exe 所在目录"找文件；直接跑 .py 时就是本文件所在目录。
+BASE_DIR = _APP_DIR
 
 from env_loader import load_env  # noqa: E402
 
@@ -79,6 +90,7 @@ from privacy import install_log_sanitizer, safe_text, sanitize_log
 from vts_controller import VTSController, VTSError, VTSUnavailable, VTSTimeout
 from frontend_routes import router as frontend_router
 from api_bridge import router as api_router
+from settings_api import router as settings_router
 
 log = logging.getLogger("pet")
 
@@ -403,6 +415,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     app = FastAPI(title="QQ Live2D Pet", version="2.0.0", lifespan=lifespan)
     app.include_router(frontend_router)
     app.include_router(api_router)
+    app.include_router(settings_router)
 
     # ---------------- 发消息：按通道分发 ----------------
     async def deliver(ev: Inbound, text: str) -> str | None:
@@ -480,7 +493,10 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         # 6) 动作：情绪 + 动作一起交给 VTS（线程池里跑，阻塞的是线程不是事件循环）
         if config.vts_enabled:
-            await run_in_threadpool(avatar.drive, result.get("emotion"), result.get("action"))
+            await run_in_threadpool(
+                avatar.drive, result.get("emotion"),
+                result.get("vts_action") or result.get("action"),
+            )
 
     # ---------------- 共用的一段：过安检 + 投后台 ----------------
     def accept(ev: Inbound | None, background: BackgroundTasks) -> dict[str, str]:
@@ -574,6 +590,18 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         return accept(official_bot.parse_event(payload), background)
 
+    @app.get("/api/status")
+    async def api_status():
+        """前端启动时轮询的轻量状态接口；不向页面暴露密钥内容。"""
+        info = llm_client.diagnose()
+        return {
+            "ok": True,
+            "ready": True,
+            "llm_mode": info.get("llm_mode", "mock"),
+            "llm_configured": info.get("llm_mode") == "real",
+            "llm_hint": info.get("llm_hint", ""),
+        }
+
     @app.get("/healthz")
     async def healthz():
         return {
@@ -587,14 +615,108 @@ def create_app(config: Config | None = None) -> FastAPI:
             "seenKeys": dedup.size(),
         }
 
+
+    # ---------------- 主动聊天（前端 1 小时心跳 / 桌宠自己找话说） ----------------
+    @app.post("/pet/proactive")
+    async def pet_proactive(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """她主动开口：饿了、到点了、或者前端心跳强制叫她一声。
+
+        只返回文本+情绪+动作，发不发由调用方（前端气泡）决定；
+        QQ 两条通道不会主动推送（合规），这里只服务本地桌宠。
+        """
+        body = payload or {}
+        force = bool(body.get("force"))
+        try:
+            state = await run_in_threadpool(state_manager.get_state, str(config.state_db))
+        except Exception as exc:                        # noqa: BLE001
+            log.warning("主动聊天读状态失败：%s", exc)
+            state = dict(state_manager.DEFAULTS)
+
+        hour = int(body.get("hour") or time.localtime().tm_hour)
+        hungry = float(state.get("hunger") or 0) >= 80
+        late = hour >= 23 or hour < 6
+        if not (hungry or late or force):
+            return {"ok": False, "reason": "no_reason", "hour": hour,
+                    "hunger": round(float(state.get("hunger") or 0), 1)}
+
+        reason = "hungry" if hungry else ("late" if late else "heartbeat")
+        nudge = {
+            "hungry": "（你现在有点饿了，想催主人喂饭，主动说一句。）",
+            "late": "（已经这个点了，你想催主人去睡觉，主动说一句。）",
+            "heartbeat": "（没有新消息，你想主动跟主人说句话，撒个娇或者关心一下。）",
+        }[reason]
+
+        try:
+            result = await run_in_threadpool(
+                llm_client.reply_to_message, nudge, state, None, None, None, True,
+            )
+        except Exception as exc:                        # noqa: BLE001
+            log.warning("主动聊天模型失败：%s", exc)
+            return {"ok": False, "reason": reason, "error": "llm_failed"}
+
+        text = str(result.get("reply") or result.get("text") or "").strip()
+        if not text:
+            return {"ok": False, "reason": reason, "error": "empty"}
+
+        if config.vts_enabled:
+            try:
+                await run_in_threadpool(
+                    avatar.drive, result.get("emotion"),
+                    result.get("vts_action") or result.get("action"),
+                )
+            except Exception as exc:                    # noqa: BLE001
+                log.warning("主动聊天驱动 VTS 失败：%s", exc)
+
+        log.info("主动聊天：reason=%s emotion=%s action=%s",
+                 reason, result.get("emotion"), result.get("action"))
+        return {
+            "ok": True,
+            "reason": reason,
+            "text": text,
+            "reply": text,
+            "emotion": result.get("emotion"),
+            "action": result.get("action"),
+            "mood": state_manager.snapshot_prompt_line(state) if hasattr(state_manager, "snapshot_prompt_line") else "",
+        }
+
+
     return app
 
 
 app = create_app()
 
 
+def _cli_overrides(argv):
+    """支持 --host / --port / --host=1.2.3.4 三种写法（Electron 会传这两个参数）。"""
+    host, port = cfg.host, cfg.port
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--host" and i + 1 < len(argv):
+            host = argv[i + 1]
+            i += 2
+            continue
+        if a == "--port" and i + 1 < len(argv):
+            try:
+                port = int(argv[i + 1])
+            except ValueError:
+                pass
+            i += 2
+            continue
+        if a.startswith("--host="):
+            host = a.split("=", 1)[1]
+        elif a.startswith("--port="):
+            try:
+                port = int(a.split("=", 1)[1])
+            except ValueError:
+                pass
+        i += 1
+    return host, port
+
+
 if __name__ == "__main__":
     import uvicorn
 
     install_log_sanitizer()
-    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")
+    _host, _port = _cli_overrides(sys.argv[1:])
+    uvicorn.run(app, host=_host, port=_port, log_level="info")

@@ -121,6 +121,190 @@
     box-shadow: none !important;
   }
 
+  /* 0.2.3：取消"铺满窗口"的放大态——模型永远缩在剩余可视区，状态条/按钮/聊天框始终可见。 */
+
+
+  /* ================= 0.2.3 全屏透明覆盖模式 =================
+     窗口 = 整个屏幕。画布铺满，但只有"模型包围盒"和 UI 卡片接鼠标事件，
+     其余透明区域一律穿透给桌面（preload 的 40ms 光标探针负责）。 */
+  body.pet-full { padding: 0 !important; overflow: hidden; }
+  body.pet-full .app {
+    position: fixed;
+    inset: 0;
+    display: block;
+    gap: 0;
+    height: 100%;
+    pointer-events: none;          /* 整个壳子不吃鼠标，只有子卡片吃 */
+  }
+  body.pet-full .pet-panel {
+    position: fixed;
+    inset: 0;
+    display: block;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  body.pet-full #live2d-container {
+    position: fixed;
+    inset: 0;
+    min-height: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    pointer-events: none;          /* 画布不吃鼠标：只有 #model-hit 吃 */
+  }
+  body.pet-full #live2d-container canvas { pointer-events: none; }
+  /* 模型包围盒上的透明接球层：它就是"可拖 / 可点 / 可悬停"的区域 */
+  #model-hit {
+    position: fixed;
+    display: none;
+    z-index: 4;
+    cursor: grab;
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+  }
+  body.pet-full #model-hit { display: block; }
+  #model-hit:active { cursor: grabbing; }
+
+  /* 左上角工具组可独立拖动；整组只在图标本身接收鼠标，不启动窗口拖动。 */
+  .pet-icon-dock {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .pet-icon-dock > * { pointer-events: auto; }
+  .pet-icon-dock button {
+    width: 27px; height: 27px; padding: 0; border: 0; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #718096; background: rgba(255,255,255,.78);
+    box-shadow: 0 2px 8px rgba(60,80,110,.16); cursor: pointer;
+    -webkit-app-region: no-drag;
+  }
+  .pet-icon-dock .mini-btn { font-size: 15px; }
+  .pet-icon-dock button:hover { background: #fff; transform: scale(1.06); }
+
+  /* 开源版 UI 兜底：宠物区不再显示旧的大按钮/旧状态栏；聊天区是唯一状态入口。 */
+  #pet-bottom button:not(.chat-fab), #pet-bottom .feed-btn, #pet-bottom .switch-btn, #pet-bottom .drag-pill,
+  #pet-bottom .stat-panel, .pet-panel .stat-panel, .pet-panel #stat-panel,
+  .pet-panel .left-stat-panel, .pet-panel [aria-label="鲸娘状态"],
+  .pet-panel #feed-btn:not(.composer-tool), .pet-panel #switch-btn, .pet-panel .drag-pill,
+  #left-stat-panel {
+    position: absolute !important;
+    left: -10000px !important;
+    top: -10000px !important;
+    width: 1px !important;
+    height: 1px !important;
+    overflow: hidden !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+  /* 状态条整块隐藏（DOM 保留，JS 轮询照旧，避免出现 null 报错）；
+     聊天区恢复干净的记录区，不再被状态条顶出一块空白。 */
+  .chat-panel > .stat-panel,
+  .stat-panel,
+  #stat-panel {
+    display: none !important;
+  }
+  .chat-panel #chat-log { padding-top: 12px; }
+  .chat-panel .composer { position: relative; padding-left: 58px; }
+  .chat-panel #feed-btn.composer-tool {
+    position: absolute; left: 16px; top: 50%; width: 34px; height: 34px;
+    min-width: 34px; padding: 0; display: inline-flex;
+    align-items: center; justify-content: center; border: 0; border-radius: 50%;
+    background: #fff0f5; color: #d95b84; font-size: 17px;
+    transform: translateY(-50%); cursor: pointer;
+  }
+
+  /* 聊天卡片：半透明毛玻璃，模型从后面透出来，不再像一块实心白板挡脸 */
+  .chat-panel {
+    background: rgba(255, 255, 255, 0.7) !important;
+    backdrop-filter: blur(10px) !important;
+    -webkit-backdrop-filter: blur(10px) !important;
+  }
+  .chat-head {
+    background: rgba(255, 255, 255, 0.45) !important;
+    backdrop-filter: blur(8px) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+  }
+  /* 残留文字：左上角"人格：…"提示隐藏。
+     聊天右上角 ✕ 保留 —— 它是收起聊天面板的唯一入口，隐藏了就再也关不掉。 */
+  .persona-hint,
+  #persona-hint {
+    display: none !important;
+  }
+
+  /* 底部按钮容器整体取消盒子（display:contents），旧的大按钮已删除，
+     只留下 fixed 定位的聊天小圆点；容器不再占位，也不会挡住画布拖拽。 */
+  .pet-bottom,
+  body.pet-full .pet-bottom {
+    display: contents !important;
+    width: auto !important;
+    gap: 0 !important;
+  }
+
+  /* 底部状态条 + 按钮：固定在屏幕左下角 */
+  body.pet-full .pet-bottom {
+    position: fixed;
+    left: 18px;
+    bottom: 18px;
+    width: 268px;
+    gap: 8px;
+    z-index: 8;
+    pointer-events: auto;
+  }
+  /* 聊天卡片：放在模型下方的一条 —— 模型占上半、聊天占下半，两者不再重叠，
+     也不需要挪动或缩放窗口（模型只会随可用高度等比缩放，水平中心不动）。 */
+  body.pet-full .chat-panel {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    height: min(38vh, 340px);
+    z-index: 9;
+    pointer-events: auto;
+    background: rgba(255, 255, 255, 0.72) !important;
+    backdrop-filter: blur(12px) !important;
+    -webkit-backdrop-filter: blur(12px) !important;
+  }
+  body.pet-full .chat-panel .chat-head { padding: 8px 12px !important; }
+  body.pet-full .chat-panel .chat-head h2 { font-size: 13px; }
+  body.pet-full .chat-panel .chat-head .hint { display: none; }
+  body.pet-full .chat-panel.is-hidden { display: none !important; }
+  /* 聊天展开时把模型容器的底边抬起来：上方的模型区就是剩下的空间 */
+  body.pet-full #live2d-container {
+    bottom: var(--chat-reserve, 0px);
+    transition: bottom .18s ease;
+  }
+  body.pet-full.chat-on { --chat-reserve: calc(min(38vh, 340px) + 16px); }
+  /* 小圆点（收起聊天时的入口）贴着右下角 */
+  body.pet-full .chat-fab {
+    position: fixed;
+    right: 10px;
+    bottom: 10px;
+    z-index: 9;
+    pointer-events: auto;
+  }
+  /* 设置面板/动作面板照旧浮在最上层 */
+  body.pet-full .settings-overlay { z-index: 40; }
+  @media (max-width: 900px) {
+    body.pet-full .pet-bottom { width: 232px; left: 12px; bottom: 12px; }
+    body.pet-full .chat-panel { left: 8px; right: 8px; bottom: 8px; width: auto; height: min(38vh, 340px); }
+  }
+
   /* 拖拽区之外的东西一律不许当拖拽区，否则按钮/输入框会点不动 */
   button,
   input,
@@ -257,6 +441,32 @@
     transition: opacity 0.2s ease;
   }
   .persona-hint:hover { opacity: 1; }
+
+  /* 首启引导条：只在她"没有大脑"时出现在面板顶部 */
+  .setup-banner {
+    position: absolute;
+    top: 26px;
+    left: 12px;
+    right: 12px;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 12px;
+    background: linear-gradient(180deg, #fff1f5, #ffe6ee);
+    border: 1px solid #ffc9da;
+    box-shadow: 0 4px 12px rgba(214, 120, 150, .18);
+    font-size: 11.5px;
+    color: #a5495f;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    transition: transform .12s ease, opacity .2s ease;
+  }
+  .setup-banner[hidden] { display: none; }
+  .setup-banner:hover { transform: translateY(-1px); }
+  .setup-banner b { color: #d0021b; font-weight: 600; }
+  .setup-banner span { opacity: .78; }
   .panel-head { position: relative; }
 
   /* Live2D 挂载位：后续把 canvas 朝这个 div 里塞即可。
@@ -286,6 +496,10 @@
   }
 
   /* 底部固定的一条：状态面板在上，按钮行在下 */
+  /* UI 永远盖在画布上面：模型再大也不许挡状态条/按钮/聊天框 */
+  .pet-bottom { position: relative; z-index: 6; }
+  .chat-panel { position: relative; z-index: 7; }
+
   .pet-bottom {
     flex: 0 0 auto;
     display: flex;
@@ -461,6 +675,71 @@
   /* ---------- 动作特效层 ----------
      官方这皮没有能看得见的动作，身体只动一点点；所以点按钮时在画布上叠一层纯 CSS 特效，
      让"有反应"这件事肉眼可见。全部 pointer-events: none，不挡点击、2 秒后自己删掉。 */
+  /* 头顶气泡：说话时浮出来，最多两行 */
+  .bubble-layer {
+    position: absolute;
+    left: 50%;
+    top: 10px;
+    transform: translateX(-50%);
+    width: min(84%, 320px);
+    pointer-events: none;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .bubble {
+    max-width: 100%;
+    padding: 9px 13px;
+    border-radius: 14px 14px 14px 4px;
+    background: rgba(255, 255, 255, .94);
+    border: 1px solid var(--line);
+    box-shadow: 0 6px 18px rgba(120, 130, 160, .16);
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.5;
+    word-break: break-word;
+    animation: bubbleIn .22s ease-out both;
+  }
+
+  .bubble.fade { animation: bubbleOut .3s ease-in both; }
+
+  @keyframes bubbleIn {
+    from { opacity: 0; transform: translateY(6px) scale(.96); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  @keyframes bubbleOut {
+    from { opacity: 1; }
+    to   { opacity: 0; transform: translateY(-4px); }
+  }
+
+  /* 表情包：在脑袋边上冒一个贴纸，2.4 秒自己消失 */
+  .sticker-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  .sticker {
+    position: absolute;
+    font-size: 34px;
+    line-height: 1;
+    filter: drop-shadow(0 3px 6px rgba(90, 110, 160, .25));
+    animation: stickerPop 2.4s ease-out both;
+  }
+
+  @keyframes stickerPop {
+    0%   { opacity: 0; transform: scale(.4) rotate(-12deg); }
+    18%  { opacity: 1; transform: scale(1.12) rotate(4deg); }
+    34%  { transform: scale(1) rotate(0); }
+    78%  { opacity: 1; }
+    100% { opacity: 0; transform: translateY(-16px) scale(.92); }
+  }
+
   .fx-layer {
     position: absolute;
     inset: 0;
@@ -1207,6 +1486,264 @@
     .ghost { width: 104px; height: 104px; }
     .feed-btn { min-width: 140px; padding: 10px 20px; }
   }
+
+  /* ===================== 设置面板 ===================== */
+  .gear-btn {
+    position: relative;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, .72);
+    color: var(--ink-soft, #7b8794);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(120, 140, 180, .16);
+    -webkit-app-region: no-drag;
+    transition: transform .16s ease, background .16s ease, color .16s ease;
+  }
+  .gear-btn:hover { background: #fff; color: #ff7aa8; transform: rotate(35deg); }
+  .gear-btn:active { transform: rotate(35deg) scale(.94); }
+
+  .settings-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+    background: rgba(255, 240, 246, .55);
+    -webkit-backdrop-filter: blur(10px) saturate(120%);
+    backdrop-filter: blur(10px) saturate(120%);
+  }
+  .settings-overlay.is-open { display: flex; }
+  /* 面板开着的时候，窗口右上角那个关闭键先让位 */
+  html.settings-open .electron-close { opacity: 0 !important; pointer-events: none !important; }
+  .set-probe { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 10px; }
+  .set-probe-state { font-size: 11px; color: var(--ink-2, #7b8794); }
+  .set-probe-out {
+    flex: 0 0 100%; font-size: 12px; line-height: 1.65; color: #4a5563;
+    background: #fff; border: 1px solid var(--line, #f0d3dd); border-radius: 12px;
+    padding: 10px 12px; word-break: break-word;
+  }
+  .set-probe-out b { color: #c2185b; }
+  .set-probe-out code {
+    background: #fff2f7; border-radius: 6px; padding: 1px 6px; font-size: 11px;
+    color: #b3215c; user-select: all;
+  }
+  .set-probe-out .set-probe-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .set-probe-out .set-mini {
+    font-size: 11px; padding: 5px 10px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--line, #f0d3dd); background: #fff; color: #b3215c;
+  }
+  .set-probe-out .set-mini:hover { background: #fff2f7; }
+  .set-pull {
+    flex: 0 0 100%; margin-top: 8px; background: #fff; border: 1px solid var(--line, #f0d3dd);
+    border-radius: 12px; padding: 10px 12px; font-size: 12px; color: #4a5563;
+  }
+  .set-pull-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .set-pull-head b { color: #c2185b; }
+  .set-pull-track {
+    height: 8px; border-radius: 999px; background: #ffeef4; overflow: hidden;
+  }
+  .set-pull-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, #ffb3cd, #ff6fa5);
+    transition: width .35s ease;
+  }
+  .set-pull.is-done .set-pull-fill { background: linear-gradient(90deg, #9be7bd, #34c98b); }
+  .set-pull.is-error .set-pull-fill { background: #f2a0a0; }
+  .set-pull-foot { margin-top: 6px; font-size: 11px; color: #8b95a1; display: flex; justify-content: space-between; gap: 8px; }
+  .set-pull .set-pull-acts { margin-top: 8px; display: flex; gap: 8px; }
+
+  .settings-panel {
+    width: 100%;
+    max-width: 460px;
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+    border-radius: 22px;
+    background: linear-gradient(160deg, rgba(255, 255, 255, .97), rgba(255, 244, 248, .97));
+    box-shadow: 0 18px 48px rgba(160, 130, 160, .22), 0 2px 0 rgba(255, 255, 255, .9) inset;
+    overflow: hidden;
+    -webkit-app-region: no-drag;
+  }
+
+  .settings-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid rgba(255, 170, 200, .22);
+  }
+  .settings-head h2 { margin: 0; font-size: 15px; color: #5b6b80; font-weight: 700; }
+  .settings-mode {
+    flex: 1;
+    font-size: 11px;
+    color: #97a3b4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .settings-mode b { color: #ff7aa8; font-weight: 600; }
+  .settings-close {
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, .8);
+    color: #9aa6b6;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .settings-close:hover { background: #ffe3ee; color: #ff7aa8; }
+
+  .settings-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 12px 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overscroll-behavior: contain;
+  }
+  .settings-body::-webkit-scrollbar { width: 6px; }
+  .settings-body::-webkit-scrollbar-thumb {
+    background: rgba(255, 150, 185, .45);
+    border-radius: 3px;
+  }
+
+  .set-card {
+    background: rgba(255, 255, 255, .78);
+    border: 1px solid rgba(255, 190, 214, .45);
+    border-radius: 16px;
+    padding: 12px 13px;
+  }
+  .set-card h3 {
+    margin: 0 0 9px;
+    font-size: 12.5px;
+    color: #6b7a8d;
+    font-weight: 700;
+    letter-spacing: .3px;
+  }
+  .set-row { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
+  .set-row[hidden] { display: none; }
+  .set-label {
+    flex: 0 0 74px;
+    font-size: 11.5px;
+    color: #8b98a9;
+  }
+  .set-row input,
+  .set-row select {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 30px;
+    padding: 0 9px;
+    font-size: 12px;
+    color: #4d5b6d;
+    border: 1px solid rgba(255, 185, 210, .7);
+    border-radius: 10px;
+    background: #fff;
+    outline: none;
+    -webkit-app-region: no-drag;
+  }
+  .set-row input:focus,
+  .set-row select:focus { border-color: #ff9ec0; box-shadow: 0 0 0 3px rgba(255, 158, 192, .18); }
+  .set-row input.is-bad { border-color: #ff6b8a; background: #fff5f7; }
+
+  .set-err {
+    margin: 2px 0 0;
+    min-height: 14px;
+    font-size: 11px;
+    line-height: 1.35;
+    color: #ff5b7f;
+    white-space: pre-wrap;
+  }
+  .set-note {
+    margin: 6px 0 0;
+    font-size: 10.5px;
+    line-height: 1.5;
+    color: #a3aebd;
+  }
+  .set-tiny { font-size: 9.5px; color: #b6bfcb; }
+
+  .set-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .set-primary, .set-ghost {
+    height: 30px;
+    padding: 0 14px;
+    font-size: 12px;
+    border-radius: 10px;
+    border: none;
+    cursor: pointer;
+    transition: transform .14s ease, filter .14s ease;
+    -webkit-app-region: no-drag;
+  }
+  .set-primary {
+    color: #fff;
+    background: linear-gradient(135deg, #ffb3c9, #ff8fb0);
+    box-shadow: 0 4px 12px rgba(255, 143, 176, .28);
+  }
+  .set-primary:hover:not(:disabled) { transform: translateY(-1px); }
+  .set-primary:disabled { filter: grayscale(1); opacity: .55; cursor: not-allowed; box-shadow: none; }
+  .set-ghost {
+    color: #7f8c9d;
+    background: rgba(255, 255, 255, .9);
+    border: 1px solid rgba(255, 185, 210, .8);
+  }
+  .set-ghost:hover { color: #ff7aa8; }
+
+  #set-persona {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 120px;
+    max-height: 220px;
+    padding: 9px 10px;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: #4d5b6d;
+    border: 1px solid rgba(255, 185, 210, .7);
+    border-radius: 12px;
+    background: #fff;
+    outline: none;
+    resize: vertical;
+    font-family: inherit;
+    -webkit-app-region: no-drag;
+  }
+  #set-persona:focus { border-color: #ff9ec0; box-shadow: 0 0 0 3px rgba(255, 158, 192, .18); }
+
+.about-line {
+      margin: 0 0 6px;
+      font-size: 11px;
+      line-height: 1.7;
+      color: #8a8a96;
+    }
+    .about-line:last-child { margin-bottom: 0; }
+    .about-line b { color: #d0021b; font-weight: 600; }
+    .about-models { color: #7a6b73; }
+
+      .set-toast {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translate(-50%, 14px);
+    padding: 8px 16px;
+    font-size: 12px;
+    color: #fff;
+    border-radius: 999px;
+    background: rgba(91, 200, 160, .96);
+    box-shadow: 0 6px 18px rgba(91, 200, 160, .3);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s ease, transform .2s ease;
+  }
+  .set-toast.is-on { opacity: 1; transform: translate(-50%, 0); }
+  .set-toast.is-bad { background: rgba(255, 107, 138, .96); box-shadow: 0 6px 18px rgba(255, 107, 138, .3); }
+
 </style>
 </head>
 <body>
@@ -1217,19 +1754,28 @@
     <aside class="pet-panel">
       <div class="panel-head">
         <div class="panel-title"><span class="spark"></span>桌宠 · 小窝</div>
-        <div class="status"><span class="dot"></span>在线</div>
+        <div class="status"><span class="dot"></span><span id="backend-status">启动中…</span></div>
       </div>
 
       <!-- 人格来源小字：有 PERSONA_LOAD.txt 就显示文件名，没有就写"内置默认人设"。
            纯粹是提示用户"去哪改"，不参与任何逻辑；Electron 下也不隐藏。 -->
       <div class="persona-hint" id="persona-hint"
            title="改人设：编辑项目根目录下的 PERSONA_LOAD.txt">人格：读取中…</div>
+      <!-- 未配置 Key 时的提示条：点一下直接开设置面板。配置好以后自己就消失了。 -->
+      <div class="setup-banner" id="setup-banner" hidden role="button" tabindex="0"
+           title="打开设置面板填 Key">
+        <b>还没配置 API Key</b><span>点这里，或点左上角 ⚙</span>
+      </div>
 
       <div class="live2d-wrap">
         <!-- Live2D 模型挂载点：id 保持不变，后续 init 时把 canvas 追加到这里 -->
         <div id="live2d-container" aria-label="Live2D 模型区域">
           <!-- 动作特效层：爱心 / 气泡 / 💢 都塞这里，纯 CSS 动画，2 秒后自动删 -->
           <div class="fx-layer" id="fx-layer"></div>
+      <div id="model-hit" title="按住拖动桌宠"></div>
+      <!-- 2.0：头顶气泡 + 表情包贴纸（都盖在画布上，不挡鼠标） -->
+      <div class="bubble-layer" id="bubble-layer" aria-live="polite"></div>
+      <div class="sticker-layer" id="sticker-layer" aria-hidden="true"></div>
           <div class="placeholder" id="live2d-placeholder">
             <div class="ghost">
               <span class="eye left"></span>
@@ -1247,35 +1793,10 @@
           </div>
         </div>
 
-        <!-- ↓↓↓ 底部固定一条：状态面板在上，按钮行在下 ↓↓↓ -->
+        <!-- 底部只保留"聊天收起时的小圆点"；状态条搬进聊天面板顶部，
+             喂饭进输入框工具栏，一键变身/设置缩成左上角小图标 -->
         <div class="pet-bottom" id="pet-bottom">
-          <!-- 状态面板：饥饿度 / 好感度 / 心情值（每 3 秒从 /api/state 拉一次） -->
-          <div class="stat-panel" id="stat-panel" aria-label="鲸娘状态">
-            <div class="stat-row" data-k="hunger">
-              <span class="stat-name">饥饿</span>
-              <span class="stat-track"><span class="stat-fill"></span></span>
-              <span class="stat-val">--</span>
-            </div>
-            <div class="stat-row" data-k="affection">
-              <span class="stat-name">好感</span>
-              <span class="stat-track"><span class="stat-fill"></span></span>
-              <span class="stat-val">--</span>
-              <span class="stat-heart" aria-hidden="true">♥</span>
-            </div>
-            <div class="stat-row" data-k="valence">
-              <span class="stat-name">心情</span>
-              <span class="stat-track"><span class="stat-fill"></span></span>
-              <span class="stat-val">--</span>
-            </div>
-          </div>
-
-          <!-- 按钮行：喂饭 / 一键变身 / ✥ 拖动把手 / 粉色小圆点（叫回聊天） -->
           <div class="btn-row">
-            <button type="button" id="feed-btn" class="feed-btn">喂饭</button>
-            <button type="button" id="switch-btn" class="feed-btn switch-btn">一键变身</button>
-            <!-- 永远可见的拖拽把手：按住它拖窗口（class pet-drag-zone 被 preload 认作拖拽区） -->
-            <div class="drag-pill pet-drag-zone" id="drag-pill" role="button" tabindex="0"
-                 title="按住这里拖动整个窗口（也可以按住模型身体拖）">✥ 拖动</div>
             <!-- 聊天收起后出现的粉色小圆点：固定在按钮行里，绝不压状态条 -->
             <button type="button" class="chat-fab" id="chat-fab"
                     aria-label="打开聊天面板" title="点我聊天">
@@ -1304,9 +1825,32 @@
                 aria-label="收起聊天面板" title="收起聊天，只留鲸娘">✕</button>
       </div>
 
+      <!-- 状态面板：聊天面板顶部状态栏（每 3 秒从 /api/state 拉一次） -->
+      <div class="stat-panel" id="stat-panel" aria-label="鲸娘状态">
+        <div class="stat-row" data-k="hunger">
+          <span class="stat-name">饥饿</span>
+          <span class="stat-track"><span class="stat-fill"></span></span>
+          <span class="stat-val">--</span>
+        </div>
+        <div class="stat-row" data-k="affection">
+          <span class="stat-name">好感</span>
+          <span class="stat-track"><span class="stat-fill"></span></span>
+          <span class="stat-val">--</span>
+          <span class="stat-heart" aria-hidden="true">♥</span>
+        </div>
+        <div class="stat-row" data-k="valence">
+          <span class="stat-name">心情</span>
+          <span class="stat-track"><span class="stat-fill"></span></span>
+          <span class="stat-val">--</span>
+        </div>
+      </div>
+
       <div id="chat-log" role="log" aria-live="polite"></div>
 
       <form class="composer" id="chat-form" autocomplete="off">
+        <!-- 工具栏：喂饭（小图标；后端不可用时自动灰掉） -->
+        <button type="button" id="feed-btn" class="composer-tool" title="喂饭"
+                aria-label="喂饭">🍚</button>
         <textarea id="chat-input" rows="1" placeholder="和我说点什么吧～" aria-label="聊天输入框"></textarea>
         <button type="submit" id="send-btn" class="send-btn" aria-label="发送">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
@@ -1317,6 +1861,111 @@
         </button>
       </form>
     </section>
+  </div>
+
+  <div class="pet-icon-dock" id="pet-icon-dock" aria-label="桌宠快捷图标">
+    <button type="button" class="gear-btn" id="gear-btn" title="设置（模型 / API / 人设）"
+            aria-label="打开设置面板">⚙</button>
+    <button type="button" class="mini-btn" id="switch-btn" title="一键变身（小鲸鱼 / 大鲸鱼）"
+            aria-label="一键变身">🐳</button>
+  </div>
+
+
+  <!-- ===================== 设置面板（齿轮入口在 .pet-panel 左上角）===================== -->
+  <div class="settings-overlay" id="settings-overlay" aria-hidden="true">
+    <div class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="settings-head">
+        <h2 id="settings-title">设置</h2>
+        <span class="settings-mode" id="settings-mode">读取中…</span>
+        <button type="button" class="settings-close" id="settings-close" aria-label="关闭设置">✕</button>
+      </div>
+
+      <div class="settings-body">
+        <!-- ① 大模型 -->
+        <section class="set-card">
+          <h3>大模型与 API</h3>
+          <label class="set-row">
+            <span class="set-label">提供商</span>
+            <select id="set-provider">
+              <option value="zhipu">智谱 BigModel（云端）</option>
+              <option value="deepseek">DeepSeek（云端）</option>
+              <option value="ollama">本地 Ollama（离线）</option>
+            </select>
+          </label>
+          <label class="set-row" id="set-key-row">
+            <span class="set-label">API Key</span>
+            <input type="password" id="set-key" autocomplete="off" spellcheck="false"
+                   placeholder="粘贴 Key（留空 = 不修改已保存的）">
+          </label>
+          <label class="set-row">
+            <span class="set-label">Base URL</span>
+            <input type="text" id="set-base-url" spellcheck="false">
+          </label>
+          <label class="set-row" id="set-tier-row">
+            <span class="set-label">模型档位</span>
+            <select id="set-tier"></select>
+          </label>
+          <label class="set-row">
+            <span class="set-label">模型名</span>
+            <input type="text" id="set-model" spellcheck="false">
+          </label>
+          <p class="set-note set-tiny" id="set-tier-note"></p>
+          <div class="set-probe" id="set-probe-row">
+            <button type="button" class="set-ghost" id="set-probe">🔍 一键检测本地环境</button>
+            <span class="set-probe-state" id="set-probe-state"></span>
+            <div class="set-probe-out" id="set-probe-out" hidden></div>
+            <div class="set-pull" id="set-pull-box" hidden></div>
+          </div>
+          <p class="set-err" id="set-llm-err"></p>
+          <div class="set-actions">
+            <button type="button" class="set-primary" id="set-llm-save">保存并生效</button>
+            <button type="button" class="set-ghost" id="set-restart">重启后端</button>
+          </div>
+          <p class="set-note">Key 只写进本机 <code>.env</code>（已在 .gitignore 里），不存浏览器、不上传；
+            保存后立刻生效，不用重启。</p>
+        </section>
+
+        <!-- ② 模型 -->
+        <section class="set-card">
+          <h3>Live2D 模型</h3>
+          <label class="set-row">
+            <span class="set-label">当前模型</span>
+            <select id="set-model-select"></select>
+          </label>
+          <p class="set-err" id="set-model-err"></p>
+          <p class="set-note set-tiny">私人版权模型（大鲸鱼 / 小鲸鱼）已物理隔离，请勿私自分发。</p>
+        </section>
+
+        <!-- ③ 人设 -->
+        <section class="set-card">
+          <h3>灵魂与 Prompt</h3>
+          <p class="set-note" id="set-persona-note">读取中…</p>
+          <textarea id="set-persona" spellcheck="false"
+                    placeholder="这里写她是谁、怎么说话、有什么忌讳……"></textarea>
+          <p class="set-err" id="set-persona-err"></p>
+          <div class="set-actions">
+            <button type="button" class="set-primary" id="set-persona-save">保存人设</button>
+            <button type="button" class="set-ghost" id="set-persona-reset">恢复默认设定</button>
+          </div>
+        </section>
+
+        <section class="settings-card" id="about-card">
+          <h3>关于 · 版权</h3>
+          <p class="about-line">
+            桌宠外壳（Python + Electron 代码）以 <b>MIT</b> 协议开源，欢迎二创与改进。
+          </p>
+          <p class="about-line about-models">
+            Live2D 模型素材由 B站 UP主【六青】、【神宫凉子】等联合创作，遵循
+            <b>CC BY-NC-SA 4.0</b> 协议开源。禁止商业售卖，感谢画师太太们的用爱发电！
+          </p>
+          <p class="about-line">
+            「深海鲸娘」为唯一正牌官配。二次分发模型请保留本页声明与画师署名。
+          </p>
+        </section>
+      </div>
+
+      <div class="set-toast" id="set-toast"></div>
+    </div>
   </div>
 
   <!-- 点开鲸鱼球后浮出的互动面板（按钮由 JS 按当前模型动态生成） -->
@@ -1344,6 +1993,16 @@
   const API_FEED = "/api/feed";
 
   /* ---------- DOM ---------- */
+  // 兼容旧布局缓存：状态条/喂饭按钮始终归入聊天面板，不销毁节点或事件绑定。
+  (function pinChatControls() {
+    const chat = document.getElementById("chat-panel");
+    const state = document.getElementById("stat-panel");
+    const log = document.getElementById("chat-log");
+    const composer = document.getElementById("chat-form");
+    const feed = document.getElementById("feed-btn");
+    if (chat && state && !chat.contains(state)) chat.insertBefore(state, log || composer || null);
+    if (composer && feed && !composer.contains(feed)) composer.insertBefore(feed, composer.firstChild);
+  })();
   const log        = document.getElementById("chat-log");
   const form       = document.getElementById("chat-form");
   const input      = document.getElementById("chat-input");
@@ -1355,9 +2014,43 @@
   const chatClose  = document.getElementById("chat-close");
   const chatFab    = document.getElementById("chat-fab");
   const appBox     = document.querySelector(".app");
+  const backendStatusEl = document.getElementById("backend-status");
+  const personaHintEl = document.getElementById("persona-hint");
 
   let chatPending = false;
   let feedPending = false;
+  let backendReady = !window.petDesktop;
+  if (!backendReady && personaHintEl) {
+    personaHintEl.textContent = "人格：等待后端";
+    personaHintEl.title = "模型可先显示；连接后端后会读取人格设置";
+  }
+
+  function setBackendReady(ready, info) {
+    const wasReady = backendReady;
+    backendReady = !!ready;
+    if (backendStatusEl) {
+      backendStatusEl.textContent = backendReady ? "大脑已连接" : "大脑连接中…";
+      backendStatusEl.title = info && info.llm_hint ? info.llm_hint : "桌宠模型可先互动，聊天服务正在启动";
+    }
+    if (input) input.placeholder = backendReady ? "和我说点什么吧～" : "本鲸娘还在苏醒中…";
+    if (!wasReady && backendReady) addSystem("大脑已连接，可以聊天啦～");
+  }
+
+  async function pollBackendStatus() {
+    try {
+      const res = await fetch("/api/status", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const info = await res.json();
+      if (info && info.ready) {
+        setBackendReady(true, info);
+        clearInterval(backendStatusTimer);
+      }
+    } catch (_) {
+      setBackendReady(false);
+    }
+  }
+  const backendStatusTimer = window.setInterval(pollBackendStatus, 700);
+  pollBackendStatus();
 
   /* ==================================================================
      状态面板：饥饿度 / 好感度 / 心情值
@@ -1493,6 +2186,10 @@
   let chatVisible = true;
 
   function setChatVisible(visible, focusInput) {
+    // 布局一变（聊天框展开/收起）就重排，让模型自动避让 UI
+    setTimeout(function () {
+      if (typeof window.petRefit === "function") window.petRefit();
+    }, 80);
     chatVisible = !!visible;
 
     if (chatPanel) {
@@ -1505,6 +2202,8 @@
       chatFab.setAttribute("aria-hidden", chatVisible ? "true" : "false");
     }
     if (!chatVisible && window.petCloseDock) window.petCloseDock();   // 收起聊天顺手收起动作面板
+    // 聊天改成"模型下方的一条"：给 body 挂 chat-on，把模型容器底边抬起来让位（不挪窗口、不挪模型）
+    document.body.classList.toggle("chat-on", chatVisible);
 
     /* 网格从两列收成一列，模型容器尺寸跟着变：ResizeObserver 一般会自己触发，
        这里再补一次 resize，保证模型立刻重新贴合（不然会停在旧位置/旧大小） */
@@ -1517,6 +2216,12 @@
   }
 
   if (chatClose) chatClose.addEventListener("click", function () { setChatVisible(false); });
+  // 备用关闭通道：聊天面板聚焦时按 Esc 也能收起（✕ 被主题藏掉时仍有退路）
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && chatVisible && !document.querySelector(".settings-overlay.is-open")) {
+      setChatVisible(false);
+    }
+  });
   if (chatFab) {
     // 鲸鱼球：先把互动面板叫出来（面板第一项就是"回到聊天"），再点收起
     chatFab.addEventListener("click", function () {
@@ -1680,6 +2385,11 @@
       return;
     }
 
+    if (!backendReady) {
+      addSystem("本鲸娘还在苏醒中，请稍等…");
+      return;
+    }
+
     addMessage("user", text);
     input.value = "";
     autoGrow();
@@ -1695,7 +2405,9 @@
       const reply = pickReply(data);
       typing.remove();
       addMessage("pet", reply || "（它歪了歪头，好像没听懂）");
-      playEmotionFromBackend(data);          // ← 情绪/动作联动
+      // 2.0：头顶气泡 + 表情包贴纸 + 情绪/动作一起走
+      if (typeof reactToPet === "function") reactToPet(data);
+      else playEmotionFromBackend(data);
       applyMood(data && data.mood);          // ← 状态条立刻动一下，不用等下次轮询
     } catch (err) {
       typing.remove();
@@ -1716,6 +2428,120 @@
     const action = typeof data.action === "string" ? data.action : "";
     window.petPlayEmotion(emotion, action);
   }
+
+  /* ---------- 2.0：头顶气泡 + 表情包贴纸 ---------- */
+  var bubbleLayer  = document.getElementById("bubble-layer");
+  var stickerLayer = document.getElementById("sticker-layer");
+  var bubbleTimer  = null;
+
+  // 情绪 -> 贴纸；动作也能给一张（表格里没有就按情绪兜底）
+  var EMOTION_STICKER = {
+    happy: "😊", excited: "✨", shy: "😳", neutral: "🐳",
+    sad: "🥺", angry: "💢", hungry: "🍚", sleepy: "😴"
+  };
+
+  var ACTION_STICKER = {
+    Tap_Nod: "✅", Action_Shake: "❌", Action_LookAround: "👀",
+    Action_Jump: "🎵", Action_Droop: "💧", Idle: "", none: ""
+  };
+
+  function showBubble(text, holdMs) {
+    if (!bubbleLayer) return;
+    var t = String(text == null ? "" : text).trim();
+    if (!t) return;
+    if (t.length > 80) t = t.slice(0, 79) + "…";
+
+    // 贴着模型头顶：舞台坐标是容器的 2 倍，除回去再往上抬一点
+    try {
+      var mdl = (window.__pet && window.__pet.model) || null;
+      if (mdl && mdl.height) {
+        var mult = window.STAGE_MULT || 2;   // 舞台是容器 2 倍，换算回容器坐标
+        var mh = mdl.height / mult;
+        var my = mdl.position.y / mult;
+        var topPx = Math.max(4, my - mh * 0.62);
+        bubbleLayer.style.top = Math.round(topPx) + "px";
+      }
+    } catch (e) { /* 模型没就绪就留在默认位置 */ }
+
+    bubbleLayer.innerHTML = "";
+    var el = document.createElement("div");
+    el.className = "bubble";
+    el.textContent = t;
+    bubbleLayer.appendChild(el);
+
+    if (bubbleTimer) clearTimeout(bubbleTimer);
+    var hold = holdMs || 7000;
+    bubbleTimer = setTimeout(function () {
+      el.classList.add("fade");
+      setTimeout(function () { if (el.parentNode) el.remove(); }, 320);
+    }, hold);
+  }
+
+  function showSticker(emotion, action) {
+    if (!stickerLayer) return;
+    var glyph = ACTION_STICKER[action] || EMOTION_STICKER[emotion] || "";
+    if (!glyph) return;
+
+    var el = document.createElement("div");
+    el.className = "sticker";
+    el.textContent = glyph;
+    el.style.left = (44 + Math.random() * 14) + "%";
+    el.style.top = (18 + Math.random() * 10) + "%";
+    stickerLayer.appendChild(el);
+    setTimeout(function () { if (el.parentNode) el.remove(); }, 2600);
+  }
+
+  /* 聊天回复 / 主动搭话都走这里：气泡 + 贴纸 + 动作 */
+  function reactToPet(data) {
+    if (!data || typeof data !== "object") return;
+    var emotion = typeof data.emotion === "string" ? data.emotion : "";
+    var action = typeof data.action === "string" ? data.action : "";
+    var text = (typeof data.text === "string" && data.text) || "";
+    if (!text && typeof data.reply === "string") text = data.reply;
+
+    if (text) showBubble(text);
+    showSticker(emotion, action);
+    if (typeof window.petPlayEmotion === "function") {
+      window.petPlayEmotion(emotion, action);
+    }
+  }
+  window.petReact = reactToPet;
+  window.petShowBubble = showBubble;
+  window.petShowSticker = showSticker;
+
+  /* ---------- 2.0：主动聊天心跳（1 小时一次） ---------- */
+  var PROACTIVE_URL = "http://127.0.0.1:8080/pet/proactive";
+  var PROACTIVE_MS = 60 * 60 * 1000;
+  var proactiveTimer = null;
+
+  async function proactivePing() {
+    try {
+      var resp = await fetch(PROACTIVE_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true })
+      });
+      if (!resp.ok) return;
+      var data = await resp.json();
+      if (!data || !data.ok) return;          // 后端说没理由，就别烦主人
+      reactToPet(data);
+      var logBox = document.getElementById("chat-log");
+      if (logBox && typeof window.petAppendPetLine === "function") {
+        window.petAppendPetLine(data.text || data.reply || "");
+      }
+    } catch (e) {
+      /* 后端没开就算了，静默 */
+    }
+  }
+
+  function startProactiveHeartbeat() {
+    if (proactiveTimer) return;
+    proactiveTimer = setInterval(proactivePing, PROACTIVE_MS);
+    // 首次别立刻弹，等 3 分钟让页面稳定
+    setTimeout(function () { proactivePing(); }, 3 * 60 * 1000);
+  }
+
+  window.startProactiveHeartbeat = startProactiveHeartbeat;
 
   /* ---------- 喂饭 ---------- */
   function spawnHearts() {
@@ -1811,24 +2637,59 @@
       if (note) note.style.display = "none";
     }
 
+    /* 首启引导：没配 Key 就在顶部挂个条，第一次运行还会自己把设置面板弹出来。
+       只用 localStorage 存"看过没有"这个布尔量，绝不放 Key 或任何聊天内容。 */
+    var SETUP_SEEN_KEY = "pet.setupSeen";
+    function applySetupHint(configured) {
+      var bar = document.getElementById("setup-banner");
+      if (!bar) return;
+      bar.hidden = !!configured;
+      if (configured) return;
+      if (!bar.dataset.bound) {
+        bar.dataset.bound = "1";
+        var openIt = function () {
+          var g = document.getElementById("gear-btn");
+          if (g) g.click();
+        };
+        bar.addEventListener("click", openIt);
+        bar.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openIt(); }
+        });
+      }
+      var seen = false;
+      try { seen = localStorage.getItem(SETUP_SEEN_KEY) === "1"; } catch (_) { seen = true; }
+      if (!seen) {
+        try { localStorage.setItem(SETUP_SEEN_KEY, "1"); } catch (_) { /* 无痕模式就算了 */ }
+        setTimeout(openIt, 1200);
+      }
+    }
+
     async function tick() {
       try {
         const res = await fetch("/api/status", { cache: "no-store" });
         if (!res.ok) return;
         const info = await res.json();
+        var configured = info.llm_configured !== false;   // 旧后端没有这个字段时按"已配置"处理
         if (info.llm_mode === "real") {
           hide();
+        } else if (!configured) {
+          show("还没有配置 API Key：点左上角 ⚙ 打开设置面板，填一个自己的 Key"
+            + "（或用本地 Ollama），保存后 15 秒内自动生效。");
         } else {
           show("⚠ Mock 兜底模式：" + (info.llm_hint || "没读到 LLM_API_KEY")
             + "　填好 .env 保存即可（15 秒内自动重载，不用重启）。");
         }
+        applySetupHint(configured);
         // 人格来源小字：告诉用户"她现在这样子是哪来的"，改人设就知道去动哪个文件
         var hint = document.getElementById("persona-hint");
         if (hint && info.persona) {
           var p = info.persona;
-          hint.textContent = p.custom
+          var text = p.custom
             ? "人格：" + p.file
             : "人格：内置默认（复制 PERSONA_LOAD.example.txt 改名即可自定义）";
+          // 本地开源模型时顺手标一下，省得主人以为还在用云端
+          if (info.llm_local) text = "本地 " + (info.llm_model || "模型") + " · " + text;
+          hint.textContent = text;
           hint.title = p.custom
             ? "当前人格由项目根目录的 " + p.file + " 驱动，改完保存刷新即生效"
             : "当前用内置默认人设；新建 PERSONA_LOAD.txt 就会自动接管";
@@ -1837,6 +2698,625 @@
         /* 后端没起来时不打扰用户，发消息时本身会有错误提示 */
       }
     }
+
+
+  /* ===================== 设置面板 ===================== */
+  (function () {
+    var overlay = document.getElementById("settings-overlay");
+    var gear = document.getElementById("gear-btn");
+    if (!overlay || !gear) return;
+
+    var modeEl = document.getElementById("settings-mode");
+    var providerEl = document.getElementById("set-provider");
+    var keyRow = document.getElementById("set-key-row");
+    var keyEl = document.getElementById("set-key");
+    var urlEl = document.getElementById("set-base-url");
+    var modelEl = document.getElementById("set-model");
+    var tierRow = document.getElementById("set-tier-row");
+    var tierEl = document.getElementById("set-tier");
+    var tierNote = document.getElementById("set-tier-note");
+    var probeRow = document.getElementById("set-probe-row");
+    var probeBtn = document.getElementById("set-probe");
+    var probeState = document.getElementById("set-probe-state");
+    var probeOut = document.getElementById("set-probe-out");
+    var pullBox = document.getElementById("set-pull-box");
+    var llmErr = document.getElementById("set-llm-err");
+    var saveBtn = document.getElementById("set-llm-save");
+    var restartBtn = document.getElementById("set-restart");
+    var modelSelect = document.getElementById("set-model-select");
+    var modelErr = document.getElementById("set-model-err");
+    var personaEl = document.getElementById("set-persona");
+    var personaNote = document.getElementById("set-persona-note");
+    var personaErr = document.getElementById("set-persona-err");
+    var toast = document.getElementById("set-toast");
+
+    var PROVIDERS = {
+      zhipu: { url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash", key: true },
+      deepseek: { url: "https://api.deepseek.com/v1", model: "deepseek-chat", key: true },
+      ollama: { url: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b", key: false }
+    };
+    // 与 settings_api.OLLAMA_TIERS 一致；后端返回时以后端为准
+    var TIERS = [
+      { id: "standard", label: "标准版 · qwen2.5:7b", model: "qwen2.5:7b", note: "约 6GB 显存，普通显卡/核显都能跑，速度最快" },
+      { id: "advanced", label: "进阶版 · qwen2.5:14b", model: "qwen2.5:14b", note: "约 12GB 显存，逻辑更强，中高端显卡" },
+      { id: "full", label: "满血版 · qwen2.5:32b", model: "qwen2.5:32b", note: "约 24GB 显存，答质最好，需要 4090/50 系这个级别" },
+      { id: "llama70", label: "满血版 · llama3.1:70b", model: "llama3.1:70b", note: "约 48GB 显存（或大内存 + CPU 推理），很慢但最聪明" },
+      { id: "custom", label: "自定义…", model: "", note: "自己填模型名，例如 qwen2.5-coder:7b" }
+    ];
+
+    var state = null;          // /api/settings 的原始返回
+    var toastTimer = null;
+
+    function showToast(text, bad) {
+      toast.textContent = text;
+      toast.classList.toggle("is-bad", !!bad);
+      toast.classList.add("is-on");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toast.classList.remove("is-on"); }, 2200);
+    }
+
+    /* ---------- 校验（前端先拦一道，后端还会再验一次）---------- */
+    function checkUrl(url) {
+      if (!url) return "Base URL 不能为空";
+      var parsed;
+      try { parsed = new URL(url); } catch (e) { return "Base URL 格式不对（例：http://127.0.0.1:11434/v1）"; }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "必须以 http:// 或 https:// 开头";
+      if (!parsed.hostname) return "缺少主机名";
+      if (providerEl.value !== "ollama" && parsed.protocol !== "https:") return "云端接口请用 https://（明文 http 会泄露 Key）";
+      return "";
+    }
+
+    function checkKey(key) {
+      if (!key) return "";                       // 留空 = 用已保存的那把
+      if (!/^[A-Za-z0-9._\-]+$/.test(key)) return "Key 只能包含字母、数字和 . _ -（别带空格或中文）";
+      if (key.length < 16) return "Key 太短了（正常是 30 位以上）";
+      return "";
+    }
+
+    function checkModel(model) {
+      if (!model) return "模型名不能为空";
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/.test(model)) return "模型名只能包含字母数字和 . _ : / -";
+      return "";
+    }
+
+    function refreshValidity() {
+      var p = providerEl.value;
+      var spec = PROVIDERS[p] || PROVIDERS.zhipu;
+      var errs = [];
+      var uErr = checkUrl(urlEl.value.trim());
+      var mErr = checkModel(modelEl.value.trim());
+      var kErr = spec.key ? checkKey(keyEl.value.trim()) : "";
+      urlEl.classList.toggle("is-bad", !!uErr);
+      modelEl.classList.toggle("is-bad", !!mErr);
+      keyEl.classList.toggle("is-bad", !!kErr);
+      if (uErr) errs.push(uErr);
+      if (mErr) errs.push(mErr);
+      if (kErr) errs.push(kErr);
+      // 云端还要求"已保存过 Key"或者"现在填一个"
+      if (spec.key && !kErr && !keyEl.value.trim()) {
+        var saved = state && state.llm && state.llm.key_set;
+        if (!saved) errs.push("这个提供商需要 API Key");
+      }
+      llmErr.textContent = errs.join("\n");
+      saveBtn.disabled = errs.length > 0;
+      return errs.length === 0;
+    }
+
+    function hasTier(model) {
+      return TIERS.some(function (t) { return t.model && t.model === model; });
+    }
+
+    /* 档位下拉：只在本地 Ollama 时出现；选预设档 = 模型名跟着变且只读 */
+    function renderTiers(model) {
+      var isLocal = providerEl.value === "ollama";
+      tierRow.hidden = !isLocal;
+      probeRow.hidden = !isLocal;
+      if (!isLocal) { tierNote.textContent = ""; return; }
+
+      var cur = model || modelEl.value.trim() || "qwen2.5:7b";
+      var picked = "custom";
+      for (var i = 0; i < TIERS.length; i++) {
+        if (TIERS[i].model && TIERS[i].model === cur) { picked = TIERS[i].id; break; }
+      }
+      tierEl.innerHTML = "";
+      TIERS.forEach(function (t) {
+        var o = document.createElement("option");
+        o.value = t.id;
+        o.textContent = t.label;
+        tierEl.appendChild(o);
+      });
+      tierEl.value = picked;
+      syncTierInput(picked, cur);
+    }
+
+    function syncTierInput(id, fallback) {
+      var tier = TIERS.filter(function (t) { return t.id === id; })[0] || TIERS[0];
+      var custom = tier.id === "custom";
+      modelEl.readOnly = !custom;
+      modelEl.classList.toggle("is-locked", !custom);
+      if (custom) {
+        tierNote.textContent = tier.note;
+        if (!modelEl.value.trim()) modelEl.value = fallback && !hasTier(fallback) ? fallback : "";
+      } else {
+        modelEl.value = tier.model;
+        tierNote.textContent = tier.note;
+      }
+      refreshValidity();
+    }
+
+    tierEl.addEventListener("change", function () {
+      var id = tierEl.value;
+      syncTierInput(id, modelEl.value.trim());
+      if (id === "custom") { try { modelEl.focus(); } catch (e) { /* 无所谓 */ } }
+    });
+
+    function applyProviderDefaults(force) {
+      var p = providerEl.value;
+      var spec = PROVIDERS[p] || PROVIDERS.zhipu;
+      keyRow.hidden = !spec.key;
+      if (force || !urlEl.value.trim()) urlEl.value = spec.url;
+      if (force || !modelEl.value.trim()) modelEl.value = spec.model;
+      probeOut.hidden = true;
+      probeState.textContent = "";
+      if (p !== "ollama") { modelEl.readOnly = false; modelEl.classList.remove("is-locked"); }
+      renderTiers(modelEl.value.trim());
+      refreshValidity();
+    }
+
+    /* ---------- 一键检测本地环境 ---------- */
+    function openExternal(url) {
+      var shell = shellApi();
+      if (shell && typeof shell.openExternal === "function") { shell.openExternal(url); return; }
+      try { window.open(url, "_blank", "noopener"); } catch (e) { /* 无所谓 */ }
+    }
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("已复制：" + text);
+      } catch (e) {
+        showToast("复制失败，请手动选中", true);
+      }
+    }
+
+    /* ---------- 一键下载模型（进度条 + 取消）---------- */
+    var pullTimer = null;
+    var pullModel = "";
+
+    function fmtSpeed(p) {
+      return p.speed ? ("速度 " + p.speed) : "";
+    }
+
+    function renderPull(p) {
+      if (!p || (!p.model && p.status === "idle")) { pullBox.hidden = true; return; }
+      pullBox.hidden = false;
+      pullModel = p.model || pullModel;
+      var done = p.status === "done";
+      var bad = p.status === "error";
+      var dead = p.status === "cancelled";
+      pullBox.className = "set-pull" + (done ? " is-done" : "") + (bad ? " is-error" : "");
+      var pct = Math.max(0, Math.min(100, Number(p.pct) || 0));
+
+      var head = done ? "✅ <b>" + pullModel + "</b> 已就绪"
+        : bad ? "❌ 下载失败"
+          : dead ? "⏹ 已取消"
+            : "⬇️ 正在下载 <b>" + pullModel + "</b>";
+      var foot = done ? "模型已就绪，点击「保存并生效」即可对话"
+        : bad ? (p.error || "网络中断或被中断")
+          : dead ? "要重新开始就再点一次「一键下载」"
+            : (pct + "%" + (p.total ? ("　" + p.done + " / " + p.total) : "") + (fmtSpeed(p) ? "　" + fmtSpeed(p) : ""));
+
+      pullBox.innerHTML =
+        '<div class="set-pull-head"><span>' + head + '</span><span>' + (done ? "100%" : (bad || dead ? "" : pct + "%")) + '</span></div>' +
+        '<div class="set-pull-track"><div class="set-pull-fill" style="width:' + pct + '%"></div></div>' +
+        '<div class="set-pull-foot"><span>' + foot + '</span><span>' + (p.elapsed ? ("已用 " + p.elapsed + "s") : "") + '</span></div>';
+
+      if (p.status === "running" || p.status === "starting") {
+        var acts = document.createElement("div");
+        acts.className = "set-pull-acts";
+        var cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "set-mini";
+        cancel.textContent = "取消下载";
+        cancel.addEventListener("click", function () { cancelPull(); });
+        acts.appendChild(cancel);
+        pullBox.appendChild(acts);
+      } else if (bad || dead) {
+        var acts2 = document.createElement("div");
+        acts2.className = "set-pull-acts";
+        var again = document.createElement("button");
+        again.type = "button";
+        again.className = "set-mini";
+        again.textContent = "重试";
+        again.addEventListener("click", function () { startPull(pullModel || modelEl.value.trim()); });
+        acts2.appendChild(again);
+        pullBox.appendChild(acts2);
+      }
+    }
+
+    function stopPullPoll() {
+      if (pullTimer) { clearInterval(pullTimer); pullTimer = null; }
+    }
+
+    function pollPull() {
+      stopPullPoll();
+      pullTimer = setInterval(async function () {
+        try {
+          var res = await fetch("/api/settings/ollama/pull");
+          var data = await res.json();
+          var p = data.pull || {};
+          renderPull(p);
+          if (p.status === "done") {
+            stopPullPoll();
+            showToast("模型已就绪，保存并生效即可对话");
+          } else if (p.status === "error" || p.status === "cancelled") {
+            stopPullPoll();
+          }
+        } catch (e) { /* 后端重启中，下一拍再试 */ }
+      }, 800);
+    }
+
+    async function startPull(model) {
+      if (!model) { showToast("先选一个模型", true); return; }
+      try {
+        var res = await fetch("/api/settings/ollama/pull", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: model })
+        });
+        var body = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          var errs = (body.detail && body.detail.errors) || {};
+          showToast(errs.model || "下载启动失败", true);
+          return;
+        }
+        renderPull(body.pull || { model: model, status: "starting" });
+        pollPull();
+        showToast("开始下载 " + model + "（可以关掉面板，后台继续）");
+      } catch (e) {
+        showToast("连不上后端：" + e.message, true);
+      }
+    }
+
+    async function cancelPull() {
+      try {
+        var res = await fetch("/api/settings/ollama/cancel", { method: "POST" });
+        var body = await res.json().catch(function () { return {}; });
+        renderPull((body && body.pull) || { status: "cancelled", model: pullModel });
+        stopPullPoll();
+        showToast("已取消下载");
+      } catch (e) {
+        showToast("取消失败：" + e.message, true);
+      }
+    }
+
+    async function restorePull() {
+      try {
+        var res = await fetch("/api/settings/ollama/pull");
+        var data = await res.json();
+        var p = data.pull || {};
+        if (p.status !== "idle") {
+          renderPull(p);
+          if (p.status === "running" || p.status === "starting") pollPull();
+        }
+      } catch (e) { /* 忽略 */ }
+    }
+
+    function renderProbe(data) {
+      probeOut.hidden = false;
+      probeOut.innerHTML = "";
+      var want = modelEl.value.trim() || "qwen2.5:7b";
+      var acts = document.createElement("div");
+      acts.className = "set-probe-acts";
+
+      function addBtn(label, fn) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "set-mini";
+        b.textContent = label;
+        b.addEventListener("click", fn);
+        acts.appendChild(b);
+      }
+
+      var html = "";
+      if (data.running) {
+        var names = (data.models || []).map(function (m) { return m.name; });
+        var hasWant = names.indexOf(want) >= 0 ||
+          names.some(function (n) { return n === want + ":latest"; });
+        if (hasWant) {
+          html = "✅ 本地 Ollama 在跑（版本 " + (data.version || "?") + "），已经有 <b>" + want + "</b> 了，" +
+                 "保存后就能用。<br>已装模型：" + (names.length ? names.join("、") : "（列表为空）");
+        } else {
+          html = "⚠️ 本地 Ollama 在跑（版本 " + (data.version || "?") + "），但还没装 <b>" + want + "</b>。<br>" +
+                 "请在终端执行：<code>ollama pull " + want + "</code>" +
+                 "<br>已装模型：" + (names.length ? names.join("、") : "（一个都没有）");
+          addBtn("⚡ 一键下载", function () { startPull(want); });
+          addBtn("复制这条命令", function () { copyText("ollama pull " + want); });
+        }
+      } else if (data.reason === "not_ollama") {
+        html = "⚠️ 这个端口上有服务，但不像是 Ollama。检查一下 Base URL，或者确认 " +
+               "<code>ollama serve</code> 用的是哪个端口。";
+      } else {
+        html = "❌ 没检测到本地 Ollama" + (data.detail ? "（" + data.detail + "）" : "") + "。<br>" +
+               "先去官网装一个（约 100MB），装完它会自己跑起来：<br><code>" + (data.site || "https://ollama.com/download") + "</code>";
+        addBtn("打开 Ollama 官网下载", function () { openExternal(data.site || "https://ollama.com/download"); });
+      }
+      probeOut.innerHTML = html;
+      if (acts.childNodes.length) probeOut.appendChild(acts);
+      probeState.textContent = data.running ? "检测完成" : "未检测到服务";
+    }
+
+    probeBtn.addEventListener("click", async function () {
+      probeBtn.disabled = true;
+      probeState.textContent = "检测中…（最多 3 秒）";
+      try {
+        var res = await fetch("/api/settings/ollama/probe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ base_url: urlEl.value.trim() })
+        });
+        var data = await res.json();
+        if (Array.isArray(data.tiers) && data.tiers.length) {
+          TIERS = data.tiers;
+          renderTiers(modelEl.value.trim());
+        }
+        renderProbe(data);
+      } catch (e) {
+        probeOut.hidden = false;
+        probeOut.innerHTML = "检测请求本身失败了：" + e.message;
+        probeState.textContent = "检测失败";
+      } finally {
+        probeBtn.disabled = false;
+      }
+    });
+
+    /* ---------- Electron 外壳取值 ----------
+       contextBridge 暴露的是 window.petDesktop（对象）；页面里也有一个同名函数，
+       在某些作用域里 window.petDesktop 会遮住它。所以这里统一做一次兼容取值。 */
+    function shellApi() {
+      try {
+        if (typeof window !== "undefined" && window.petDesktop &&
+            typeof window.petDesktop === "object") return window.petDesktop;
+      } catch (e) { /* 忽略 */ }
+      try {
+        if (typeof petDesktop === "function") return petDesktop();
+      } catch (e) { /* 忽略 */ }
+      return null;
+    }
+
+    /* ---------- 打开 / 载入 ---------- */
+    function fill(data) {
+      state = data;
+      var llm = data.llm;
+      providerEl.value = llm.provider || "zhipu";
+      urlEl.value = llm.base_url || "";
+      modelEl.value = llm.model || "";
+      keyEl.value = "";
+      keyEl.placeholder = llm.key_set ? "已保存 " + llm.key_mask + "（留空 = 不修改）" : "粘贴 Key";
+      keyRow.hidden = !(PROVIDERS[llm.provider] || PROVIDERS.zhipu).key;
+      if (Array.isArray(llm.tiers) && llm.tiers.length) TIERS = llm.tiers;
+      renderTiers(llm.model || "");
+      probeOut.hidden = true;
+      probeState.textContent = "";
+      refreshValidity();
+
+      modeEl.innerHTML = llm.local
+        ? "当前：<b>本地</b>（" + (llm.model || "?") + "）"
+        : (llm.mode === "real"
+          ? "当前：<b>云端</b>（" + (llm.model || "?") + "）"
+          : "当前：<b>Mock</b>（还没配 Key）");
+
+      // 模型下拉
+      modelSelect.innerHTML = "";
+      var cur = "";
+      try {
+        var live = (typeof window.petCurrentModel === "function") ? window.petCurrentModel() : null;
+        if (live && live.file) cur = live.dir + "/" + live.file;
+      } catch (e) { /* 拿不到就走 localStorage */ }
+      if (!cur) cur = localStorage.getItem("pet.model") || "";
+      var PRETTY = {
+        "c_0120.model3.json": "Q版小鲸鱼",
+        "大肥鱼.model3.json": "大鲸鱼",
+        "haru_greeter_t03.model3.json": "haru（官方样例）"
+      };
+      (data.models || []).forEach(function (m) {
+        var opt = document.createElement("option");
+        opt.value = m.dir + "/" + m.file;
+        var name = PRETTY[m.file] || m.file.replace(".model3.json", "");
+        var mb = m.size > 1024 * 1024 ? " · " + Math.round(m.size / 1024 / 1024) + "MB" : "";
+        opt.textContent = name + "（" + m.dir + "）" + mb;
+        modelSelect.appendChild(opt);
+      });
+      if (cur) modelSelect.value = cur;
+      if (!modelSelect.options.length) {
+        var opt = document.createElement("option");
+        opt.textContent = "（static/models 下没有找到模型）";
+        modelSelect.appendChild(opt);
+        modelSelect.disabled = true;
+      }
+
+      // 人设
+      personaEl.value = data.persona.text || data.persona.default_text || "";
+      personaNote.textContent = data.persona.exists
+        ? "来自 " + data.persona.file + "（保存前会自动备份成 .bak.时间戳）"
+        : "当前用的是内置默认人设；保存后会生成 " + data.persona.file;
+    }
+
+    async function loadSettings() {
+      modeEl.textContent = "读取中…";
+      try {
+        var res = await fetch("/api/settings", { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        fill(await res.json());
+      } catch (e) {
+        modeEl.textContent = "读取失败：" + e.message;
+      }
+    }
+
+    function open() {
+      overlay.classList.add("is-open");
+      overlay.setAttribute("aria-hidden", "false");
+      document.documentElement.classList.add("settings-open");
+      // 面板开着就必须整窗可点：让 preload 关掉穿透并加锁，
+      // 否则 hover 逻辑会一边判"这里是空白"、一边又把它变回穿透。
+      try {
+        var shell = shellApi();
+        if (shell && typeof shell.setInputLock === "function") shell.setInputLock(true);
+      } catch (e) { /* 网页版没有外壳，忽略 */ }
+      loadSettings();
+      restorePull();
+    }
+
+    function close() {
+      overlay.classList.remove("is-open");
+      overlay.setAttribute("aria-hidden", "true");
+      document.documentElement.classList.remove("settings-open");
+      keyEl.value = "";
+      // 解锁：preload 会按当前光标位置重新判断该不该穿透
+      try {
+        var shell = shellApi();
+        if (shell && typeof shell.setInputLock === "function") shell.setInputLock(false);
+      } catch (e) { /* 网页版忽略 */ }
+    }
+
+    // 右键菜单 / 托盘菜单发过来的意图（preload 用 postMessage 转达）
+    window.addEventListener("message", function (ev) {
+      var d = ev.data;
+      if (!d || d.source !== "pet-shell") return;
+      if (d.type === "settings") { open(); }
+      else if (d.type === "feed") {
+        var fab = document.getElementById("chat-fab");
+        if (fab && document.getElementById("app") && localStorage.getItem("pet.chatVisible") === "0") fab.click();
+        var btn = document.getElementById("feed-btn");
+        if (btn) btn.click();
+      }
+    });
+
+    gear.addEventListener("click", open);
+    document.getElementById("settings-close").addEventListener("click", close);
+    overlay.addEventListener("click", function (ev) { if (ev.target === overlay) close(); });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && overlay.classList.contains("is-open")) close();
+    });
+
+    providerEl.addEventListener("change", function () { applyProviderDefaults(true); });
+    [urlEl, keyEl].forEach(function (el) {
+      el.addEventListener("input", refreshValidity);
+    });
+    modelEl.addEventListener("input", function () {
+      // 手动改模型名 = 自动切到「自定义」，下拉不要打架
+      if (providerEl.value === "ollama" && tierEl.value !== "custom" && !hasTier(modelEl.value.trim())) {
+        tierEl.value = "custom";
+        syncTierInput("custom", modelEl.value.trim());
+      } else {
+        refreshValidity();
+      }
+    });
+
+    /* ---------- 保存大模型配置 ---------- */
+    saveBtn.addEventListener("click", async function () {
+      if (!refreshValidity()) return;
+      saveBtn.disabled = true;
+      var oldText = saveBtn.textContent;
+      saveBtn.textContent = "保存中…";
+      try {
+        var res = await fetch("/api/settings/llm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            provider: providerEl.value,
+            base_url: urlEl.value.trim(),
+            model: modelEl.value.trim(),
+            api_key: keyEl.value.trim()
+          })
+        });
+        var body = {};
+        try { body = await res.json(); } catch (e) { /* 忽略 */ }
+        if (!res.ok) {
+          var errs = (body.detail && body.detail.errors) || {};
+          llmErr.textContent = Object.keys(errs).length
+            ? Object.keys(errs).map(function (k) { return errs[k]; }).join("\n")
+            : (body.detail || "保存失败（HTTP " + res.status + "）");
+          showToast("保存失败", true);
+          return;
+        }
+        fill({ llm: body.llm, models: (state && state.models) || [], persona: (state && state.persona) || {} });
+        showToast("已保存并生效");
+      } catch (e) {
+        llmErr.textContent = "连不上后端：" + e.message;
+        showToast("连不上后端", true);
+      } finally {
+        saveBtn.textContent = oldText;
+        refreshValidity();
+      }
+    });
+
+    /* ---------- 重启后端（桌面版走 IPC；浏览器里只能提示）---------- */
+    restartBtn.addEventListener("click", function () {
+      var shell = shellApi();
+      if (shell && typeof shell.restartBackend === "function") {
+        showToast("正在重启后端…");
+        try { shell.restartBackend(); } catch (e) { showToast("重启失败：" + e.message, true); }
+      } else {
+        showToast("浏览器里请手动重启 python main.py", true);
+      }
+    });
+
+    /* ---------- 切模型：就地热加载 ---------- */
+    modelSelect.addEventListener("change", async function () {
+      var value = modelSelect.value || "";
+      var idx = value.indexOf("/");
+      if (idx < 0) return;
+      var dir = value.slice(0, idx);
+      var file = value.slice(idx + 1);
+      modelErr.textContent = "";
+      modelSelect.disabled = true;
+      try {
+        if (typeof window.petLoadModel !== "function") throw new Error("模型加载器还没就绪");
+        await window.petLoadModel(dir, file);
+        localStorage.setItem("pet.model", value);
+        showToast("已切换：" + file.replace(".model3.json", ""));
+      } catch (e) {
+        modelErr.textContent = "切换失败：" + e.message;
+        showToast("切换失败", true);
+      } finally {
+        modelSelect.disabled = false;
+      }
+    });
+
+    /* ---------- 人设 ---------- */
+    document.getElementById("set-persona-save").addEventListener("click", async function () {
+      var text = personaEl.value.trim();
+      if (text.length < 20) { personaErr.textContent = "太短了（至少 20 个字）"; return; }
+      personaErr.textContent = "";
+      try {
+        var res = await fetch("/api/settings/persona", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: text })
+        });
+        var body = await res.json().catch(function () { return {}; });
+        if (!res.ok) { personaErr.textContent = body.detail || ("保存失败 HTTP " + res.status); return; }
+        fill({ llm: state.llm, models: state.models, persona: body.persona });
+        showToast("人设已保存（刷新/下一句即生效）");
+      } catch (e) {
+        personaErr.textContent = "连不上后端：" + e.message;
+      }
+    });
+
+    document.getElementById("set-persona-reset").addEventListener("click", async function () {
+      if (!confirm("恢复默认会删掉现在的 PERSONA_LOAD.txt（会先自动备份一份），确定吗？")) return;
+      try {
+        var res = await fetch("/api/settings/persona/reset", { method: "POST" });
+        var body = await res.json().catch(function () { return {}; });
+        if (!res.ok) { personaErr.textContent = body.detail || "恢复失败"; return; }
+        fill({ llm: state.llm, models: state.models, persona: body.persona });
+        showToast("已恢复默认人设");
+      } catch (e) {
+        personaErr.textContent = "连不上后端：" + e.message;
+      }
+    });
+  })();
 
     tick();
     setInterval(tick, 15000);
@@ -1893,7 +3373,7 @@
        例：http://127.0.0.1:8080/?model=shizuku/shizuku.model3.json
      · 写完按 F5；模型资源全部由本机提供，断网也能出画面 */
   var MODEL_DIR = "whale_DS";                       // DS鲸鱼娘（鼠控版）
-  var MODEL_FILE = "c_0120.model3.json";
+  var MODEL_FILE = "大肥鱼.model3.json";             // 默认直接加载本地蓝汐/大鲸鱼模型
 
   var MODEL_QUERY = new URLSearchParams(location.search).get("model");
   /* 每次打开页面给 model3.json 带一个版本号：浏览器会把 model3 缓存住，
@@ -1901,6 +3381,7 @@
      moc3 / 贴图 / 动作文件都是相对路径，不受影响，照旧走缓存。 */
   var MODEL_VERSION = String(Date.now());
 
+  var activeDir = MODEL_DIR;   // 设置面板切成别的模型时这里会变
   var MODEL_URL = MODEL_QUERY
     ? (/^(https?:)?\/\//.test(MODEL_QUERY) ? MODEL_QUERY
        : "/static/models/" + MODEL_QUERY.replace(/^\/+/, "") + "?v=" + MODEL_VERSION)
@@ -2445,8 +3926,25 @@
       var el = document.createElement("script");
       el.src = url;
       el.async = false;                        // 按插入顺序执行
-      el.onload = function () { resolve(url); };
-      el.onerror = function () { reject(new Error("加载失败 " + url)); };
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        el.remove();
+        reject(new Error("加载超时 " + url));
+      }, 5000);
+      el.onload = function () {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(url);
+      };
+      el.onerror = function () {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error("加载失败 " + url));
+      };
       document.head.appendChild(el);
     });
   }
@@ -2454,14 +3952,17 @@
   /* ---------- 依次尝试镜像，直到 check() 返回 true ---------- */
   async function loadFirst(urls, check, label) {
     var lastError = null;
-    for (var i = 0; i < urls.length; i++) {
+    // Electron 包内带有本地副本；桌面版只读本地，绝不因 CDN/网络状态卡住模型启动。
+    var candidates = window.petDesktop ? [urls[0]] : urls;
+    setWakeText("正在加载" + label + "…");
+    for (var i = 0; i < candidates.length; i++) {
       try {
-        await loadScript(urls[i]);
-        if (check()) return urls[i];
-        throw new Error("脚本已加载但没有产生预期的全局变量：" + urls[i]);
+        await loadScript(candidates[i]);
+        if (check()) return candidates[i];
+        throw new Error("脚本已加载但没有产生预期的全局变量：" + candidates[i]);
       } catch (err) {
         lastError = err;
-        console.warn("[live2d] " + label + " 这个镜像不可用，换下一个：", urls[i],
+        console.warn("[live2d] " + label + " 这个镜像不可用，换下一个：", candidates[i],
                      err && err.message);
       }
     }
@@ -2570,10 +4071,412 @@
     return points[points.length - 1][1];
   }
 
+  /* ---------- 待机呼吸 ----------
+     模型自带的 IDLE.motion3.json 只动 VTS 面捕参数（ShockR 之类），
+     身体和尾巴一点不动，看着像贴图。这里每帧补一条"呼吸曲线"：
+     参数一变，物理引擎就会去算头发和尾巴的摆动，人也就活了。 */
+  var breathT0 = performance.now();
+
+  /* ---------------- 鼠标追踪（头 30% / 身体 70%，带平滑插值） ----------------
+     和"手写 Idle motion"不同，这里不新建 motion，而是在 afterMotionUpdate 里
+     每帧写参数：
+       · 位置：motion 的贝塞尔曲线先算完，我们再覆盖 → 参数控制权在我们手里，
+         不会被 Idle motion 抢走（这也是为什么不用 autoUpdateCore=false 那套手动 update）。
+       · 只写 ParamAngleX/Y、ParamBodyAngleX/Y、ParamEyeBallX/Y；
+         ParamAngleZ 一律不碰，交给物理（硬写会跟 physics3.json 打架，表现为抽搐）。
+       · 物理不用手动 evaluate，core.update() 里 Cubism 自己会跑。
+     比例：头 yaw 取 30%（±30° * 0.3 = ±9°），身体 lean 取 70%（±10° * 0.7 = ±7°），
+     合起来看起来是"身体先转、头再跟一点"，比头身同幅度自然。 */
+  var TRACK = {
+    on: false,       // 鼠标是否在画布上（离开就归位）
+    tx: 0, ty: 0,    // 目标值 -1 ~ 1
+    x: 0, y: 0,      // 平滑后的当前值
+    lastTs: 0
+  };
+  var TRACK_HEAD_RATIO = 0.3;   // 头承担 30%
+  var TRACK_BODY_RATIO = 0.7;   // 身体承担 70%
+  var TRACK_TAU = 0.13;         // 平滑时间常数（秒）：越小越跟手，越大越绵
+  var petFeedback = null;       // 摸摸头/脸期间暂停追踪参数写入，结束时平滑回到追踪姿态
+
+  function trackPointer(ev) {
+    if (ev.target && ev.target.closest && ev.target.closest("#pet-icon-dock")) return;
+    var box = document.getElementById("live2d-container");
+    if (!box) return;
+    var r = box.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    var nx = ((ev.clientX - r.left) / r.width) * 2 - 1;
+    var ny = ((ev.clientY - r.top) / r.height) * 2 - 1;
+    TRACK.on = true;
+    TRACK.tx = Math.max(-1, Math.min(1, nx));
+    TRACK.ty = Math.max(-1, Math.min(1, ny));
+  }
+  window.addEventListener("mousemove", trackPointer, { passive: true });
+
+  function trackingPose() {
+    var x = TRACK.on ? TRACK.tx : 0;
+    var y = TRACK.on ? TRACK.ty : 0;
+    return {
+      ParamAngleX: x * 30 * TRACK_HEAD_RATIO,
+      ParamAngleY: -y * 30 * TRACK_HEAD_RATIO,
+      ParamBodyAngleX: x * 10 * TRACK_BODY_RATIO,
+      ParamBodyAngleY: -y * 10 * TRACK_BODY_RATIO * 0.5,
+      ParamEyeBallX: x,
+      ParamEyeBallY: -y,
+      AngleX: x * 9,
+      AngleY: -y * 9,
+      PositionX: x * 4,
+      PositionY: -y * 4,
+      LeanInput: x * 6,
+      ParamEyeLOpen: 1,
+      ParamEyeROpen: 1
+    };
+  }
+
+  function applyPetFeedback(core, now) {
+    var state = petFeedback;
+    if (!state) return false;
+    var elapsed = (now - state.startedAt) / 1000;
+    var values = {};
+
+    if (elapsed < 0.24) {
+      // 轻触阶段：快速进入摸头/摸脸姿态，闭眼参数直接到 0。
+      var pressT = ease(Math.max(0, Math.min(1, elapsed / 0.12)));
+      Object.keys(state.base).forEach(function (id) {
+        values[id] = state.base[id] + (state.touch[id] - state.base[id]) * pressT;
+      });
+    } else if (elapsed < 1.24) {
+      // 约 1 秒平滑回到当前追踪目标；期间鼠标移动只更新目标，不写模型参数。
+      var restoreT = ease(Math.max(0, Math.min(1, (elapsed - 0.24) / 1.0)));
+      var target = trackingPose();
+      Object.keys(state.touch).forEach(function (id) {
+        var from = state.touch[id];
+        var to = Object.prototype.hasOwnProperty.call(target, id) ? target[id] : 0;
+        values[id] = from + (to - from) * restoreT;
+      });
+    } else {
+      TRACK.x = TRACK.on ? TRACK.tx : 0;
+      TRACK.y = TRACK.on ? TRACK.ty : 0;
+      petFeedback = null;
+      return false;
+    }
+
+    Object.keys(values).forEach(function (id) {
+      try { core.setParameterValueById(id, values[id]); } catch (e) { /* 模型可能没有该参数 */ }
+    });
+    return true;
+  }
+
+  function beginPetFeedback(ev) {
+    // 必须最先拦截：无论是自动穿透还是手动穿透，均跳过后续摸摸头处理。
+    var shell = window.petDesktop;
+    if (shell && typeof shell.isPointerPassthrough === "function" && shell.isPointerPassthrough()) return;
+    if (!ready || !model || !app || ev.button !== 0) return;
+
+    var bounds;
+    try { bounds = model.getBounds(); } catch (e) { return; }
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
+
+    // 将浏览器客户区坐标换算到 PIXI renderer 坐标，与 getBounds() 使用同一坐标系。
+    var canvas = app.view || app.renderer.view;
+    var rect = canvas && canvas.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return;
+    var rendererScreen = app.renderer.screen;
+    var px = (ev.clientX - rect.left) * rendererScreen.width / rect.width;
+    var py = (ev.clientY - rect.top) * rendererScreen.height / rect.height;
+    var rx = (px - bounds.x) / bounds.width;
+    var ry = (py - bounds.y) / bounds.height;
+    if (rx < 0 || rx > 1 || ry < 0 || ry > 1) return;
+
+    var region = "";
+    if (ry <= 0.30 && rx >= 0.25 && rx <= 0.75) {
+      region = "head";
+    } else if (ry >= 0.30 && ry <= 0.85 && (rx >= 0.12 && rx <= 0.38 || rx >= 0.62 && rx <= 0.88)) {
+      region = rx < 0.5 ? "left-cheek" : "right-cheek";
+    }
+    if (!region) return;
+
+    pendingPetTap = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, region: region };
+  }
+
+  // <5px 是点击摸摸头；达到 5px 后交给 Electron 的模型拖动，不触发摸头反馈。
+  var pendingPetTap = null;
+  document.addEventListener("pointermove", function (ev) {
+    if (!pendingPetTap || pendingPetTap.id !== ev.pointerId) return;
+    if (Math.hypot(ev.clientX - pendingPetTap.x, ev.clientY - pendingPetTap.y) >= 5) pendingPetTap = null;
+  }, true);
+  document.addEventListener("pointerup", function (ev) {
+    if (!pendingPetTap || pendingPetTap.id !== ev.pointerId) return;
+    var tap = pendingPetTap;
+    pendingPetTap = null;
+    if (Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) < 5) startPetFeedback(ev, tap.region);
+  }, true);
+  document.addEventListener("pointercancel", function () { pendingPetTap = null; }, true);
+
+  // 注意：这个 script 块是独立的，聊天那块 IIFE 里的 live2dBox 在这里看不到，
+  // 之前直接引用它会抛 ReferenceError，整个 Live2D 初始化就挂了（模型白屏）。
+  var petHitBox = document.getElementById("live2d-container");
+  if (petHitBox) petHitBox.addEventListener("pointerdown", beginPetFeedback, true);
+  else console.warn("[live2d] 找不到 #live2d-container，触摸反馈没挂上");
+
+  /* ---------- 0.2.3：悬停摸摸头（不再"按住左键摸"，那样会误触拖窗口） ----------
+     - 光标进入"头部区域"就触发：闭眼 + 微微仰头，约 1.2 秒自己恢复
+     - 3 秒冷却：鼠标停在头上也不会抽搐
+     - 穿透状态下页面根本收不到 mousemove，天然就是禁用的 */
+  var headPatCD = 0;
+
+  function regionAt(ev) {
+    if (!ready || !model || !app) return "";
+    var bounds;
+    try { bounds = model.getBounds(); } catch (e) { return ""; }
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return "";
+    var canvas = app.view || app.renderer.view;
+    var rect = canvas && canvas.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return "";
+    var screen = app.renderer.screen;
+    var px = (ev.clientX - rect.left) * screen.width / rect.width;
+    var py = (ev.clientY - rect.top) * screen.height / rect.height;
+    var rx = (px - bounds.x) / bounds.width;
+    var ry = (py - bounds.y) / bounds.height;
+    if (rx < 0 || rx > 1 || ry < 0 || ry > 1) return "";
+    if (ry <= 0.30 && rx >= 0.25 && rx <= 0.75) return "head";
+    if (ry >= 0.30 && ry <= 0.85 && ((rx >= 0.12 && rx <= 0.38) || (rx >= 0.62 && rx <= 0.88))) {
+      return rx < 0.5 ? "left-cheek" : "right-cheek";
+    }
+    return "";
+  }
+
+  window.__regionAt = regionAt;   // 调试：控制台可直接 __regionAt({clientX:230,clientY:42})
+  function startPetFeedback(ev, region) {
+    procAnim = null;
+    var canvas = app.view || app.renderer.view;
+    var rect = canvas.getBoundingClientRect();
+    TRACK.on = true;
+    TRACK.tx = Math.max(-1, Math.min(1, (ev.clientX - rect.left) / rect.width * 2 - 1));
+    TRACK.ty = Math.max(-1, Math.min(1, (ev.clientY - rect.top) / rect.height * 2 - 1));
+    var base = trackingPose();
+    var touch = Object.assign({}, base);
+    if (region === "head") {
+      touch.ParamEyeLOpen = 0;
+      touch.ParamEyeROpen = 0;
+      touch.ParamAngleY = base.ParamAngleY + 5;    // 微微仰头
+    } else {
+      var side = region === "left-cheek" ? -1 : 1;
+      touch.ParamAngleX = side * 8;
+      touch.ParamBodyAngleX = side * 3;
+      touch.ParamEyeLOpen = 0.55;
+      touch.ParamEyeROpen = 0.55;
+    }
+    petFeedback = { region: region, startedAt: performance.now(), base: base, touch: touch };
+  }
+
+  function hoverHeadPat(ev) {
+    // 穿透状态下窗口收不到 mousemove，本身就不会触发；
+    // 这里不再额外查 isPointerPassthrough（页面/主进程状态有半拍延迟，会把正常的悬停也挡掉）。
+    if (window.petDesktop || !ready || !model) return; // Electron 用点击摸头，避免拖动时悬停误触
+
+    var now = performance.now();
+    if (now - headPatCD < 3000) return;                    // 3 秒冷却
+    if (petFeedback && now - petFeedback.startedAt < 1400) return;
+
+    if (regionAt(ev) !== "head") return;                   // 只摸头，脸颊留给点击
+
+    headPatCD = now;
+    try {
+      startPetFeedback(ev, "head");
+    } catch (e) {
+      console.warn("[pet] 悬停摸摸头失败：", e);
+    }
+    try { playExpressionByName("闭眼口水"); } catch (e) { /* 换皮没有就算了 */ }
+  }
+
+  if (petHitBox) petHitBox.addEventListener("mousemove", hoverHeadPat, { passive: true });
+  /* 调试用：把冷却清掉（传 0），或人为设定剩余冷却（毫秒） */
+  window.petHeadPatCooldown = function (ms) {
+    headPatCD = performance.now() - 3000 + Math.max(0, Math.round(ms) || 0);
+  };
+  /* ---------- 悬停摸头（Electron 里也生效）· 3 秒冷却 ----------
+     命中区域：模型包围盒横向 30%~70%、纵向 0%~30% 的"头顶"。
+     穿透状态下页面收不到 mousemove；万一收到，再查一次 isPointerPassthrough 双保险。
+     触发后把视线追踪目标归零并交给摸头姿态曲线，1.5 秒后按光标真实位置恢复追踪。 */
+  var lastPetTime = 0;
+  var PET_COOLDOWN = 3000;
+  var hoverPetTimer = null;
+  var lastPointer = { x: 0, y: 0 };
+
+  function inHeadRegion(ev) {
+    if (!ready || !model || !app) return false;
+    var bounds;
+    try { bounds = model.getBounds(); } catch (e) { return false; }
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return false;
+    var canvas = app.view || app.renderer.view;
+    var rect = canvas && canvas.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return false;
+    var screen = app.renderer.screen;
+    var px = (ev.clientX - rect.left) * screen.width / rect.width;
+    var py = (ev.clientY - rect.top) * screen.height / rect.height;
+    var rx = (px - bounds.x) / bounds.width;
+    var ry = (py - bounds.y) / bounds.height;
+    return rx >= 0.30 && rx <= 0.70 && ry >= 0 && ry <= 0.30;
+  }
+
+  function hoverPetHead(ev) {
+    try {
+      if (!ready || !model || !app) return;
+      var shell = window.petDesktop;
+      if (shell && typeof shell.isPointerPassthrough === "function" && shell.isPointerPassthrough()) return;
+      lastPointer.x = ev.clientX; lastPointer.y = ev.clientY;
+      var now = Date.now();
+      if (now - lastPetTime < PET_COOLDOWN) return;
+      if (!inHeadRegion(ev)) return;
+
+      lastPetTime = now;
+      console.log("触发摸摸头！");
+
+      // 暂停视线追踪：目标归零，交给摸头姿态曲线（它自带平滑过渡，不会瞬移）
+      TRACK.on = false; TRACK.tx = 0; TRACK.ty = 0;
+      startPetFeedback(ev, "head");
+
+      if (typeof playMotion === "function") {
+        if (!playMotion("Tap")) playMotion("Idle");     // 没有 Tap 组就退回 Idle，绝不让它抛
+      }
+      try { playExpressionByName("开心"); } catch (e2) { /* 表情表里没有就忽略 */ }
+
+      if (hoverPetTimer) clearTimeout(hoverPetTimer);
+      hoverPetTimer = setTimeout(function () {           // 1.5 秒后恢复视线追踪
+        hoverPetTimer = null;
+        try {
+          var canvas = app.view || app.renderer.view;
+          var rect = canvas.getBoundingClientRect();
+          if (!rect || !rect.width || !rect.height) { TRACK.on = false; return; }
+          TRACK.on = true;
+          TRACK.tx = Math.max(-1, Math.min(1, (lastPointer.x - rect.left) / rect.width * 2 - 1));
+          TRACK.ty = Math.max(-1, Math.min(1, (lastPointer.y - rect.top) / rect.height * 2 - 1));
+        } catch (e3) { TRACK.on = false; }
+      }, 1500);
+    } catch (e) {
+      console.warn("[pet] 悬停摸头失败：", e);
+    }
+  }
+  if (petHitBox) petHitBox.addEventListener("mousemove", hoverPetHead, { passive: true });
+  window.petHoverPet = hoverPetHead;   // 调试：控制台 petHoverPet({clientX:230,clientY:40})
+
+  // 鼠标离开窗口 / 切到别的应用：目标回零，靠插值自然"转回来"，不是瞬间跳回
+  document.addEventListener("mouseleave", function () { TRACK.on = false; });
+  window.addEventListener("blur", function () { TRACK.on = false; });
+
+  function applyTracking(core) {
+    var now = performance.now();
+    var dt = TRACK.lastTs ? Math.min(0.1, (now - TRACK.lastTs) / 1000) : 0.016;
+    TRACK.lastTs = now;
+    var a = 1 - Math.exp(-dt / TRACK_TAU);      // 指数平滑，跟帧率无关
+    TRACK.x += ((TRACK.on ? TRACK.tx : 0) - TRACK.x) * a;
+    TRACK.y += ((TRACK.on ? TRACK.ty : 0) - TRACK.y) * a;
+    try {
+      core.setParameterValueById("ParamAngleX", TRACK.x * 30 * TRACK_HEAD_RATIO);
+      core.setParameterValueById("ParamAngleY", -TRACK.y * 30 * TRACK_HEAD_RATIO);
+      core.setParameterValueById("ParamBodyAngleX", TRACK.x * 10 * TRACK_BODY_RATIO);
+      core.setParameterValueById("ParamBodyAngleY", -TRACK.y * 10 * TRACK_BODY_RATIO * 0.5);
+      // 眼珠比头更跟手（1.0 = 满量程），看着才有"瞄着你"的感觉
+      core.setParameterValueById("ParamEyeBallX", TRACK.x);
+      core.setParameterValueById("ParamEyeBallY", -TRACK.y);
+      // 这套皮的物理（大肥鱼.physics3.json 131 条）是照 VTS 面捕喂的：
+      // 头/身/镜头那几个参数只是"结果"，真正驱动头发和尾巴的是
+      // AngleX/Y、PositionX/Y、LeanInput。不喂它们，物理输入恒为 0，
+      // 输出（FrontHair*、SideHair*、ShortPonytail*）就永远是 0 —— 看着像贴图。
+      // 所以这里把追踪量同时映射到这几个"输入口"，头发/尾巴才会跟着甩。
+      core.setParameterValueById("AngleX", TRACK.x * 9);
+      core.setParameterValueById("AngleY", -TRACK.y * 9);
+      core.setParameterValueById("PositionX", TRACK.x * 4);
+      core.setParameterValueById("PositionY", -TRACK.y * 4);
+      core.setParameterValueById("LeanInput", TRACK.x * 6);
+    } catch (e) { /* 换皮后可能没这些参数，忽略 */ }
+  }
+
+  /* ---------- 头发 / 尾巴：自己动，别等物理 ----------
+     实测：这套 moc 的 physics3 里有 131 条设置、299 输入、292 输出，
+     但物理步进后输出参数（FrontHair*、SideHair*、ShortPonytail*）恒为 0 ——
+     它是指望 VTS 面捕喂 AngleX/PositionX 那一套的，这版引擎里没生效。
+     与其跟物理打架，不如直接按"滞后跟随 + 正弦"写这些参数：
+     幅度很小（±0.1 左右，范围是 ±1），只是让头发和尾巴有点惯性感。 */
+  var HAIR_SPEC = [
+    ["FrontHairX", 4, 0.10, 0.62], ["FrontHairY", 4, 0.08, 0.71],
+    ["SideHairX", 4, 0.14, 0.53], ["SideHairY", 4, 0.10, 0.47],
+    ["SideHairLX", 3, 0.12, 0.44], ["SideHairRX", 2, 0.12, 0.50],
+    ["LateHairX", 4, 0.16, 0.38], ["LateHairY", 5, 0.14, 0.42], ["LateHairZ", 1, 0.10, 0.35],
+    ["LateSideHairX", 3, 0.14, 0.40], ["LateSideHairY", 4, 0.12, 0.45],
+    ["ShortPonytailX", 2, 0.20, 0.33], ["ShortPonytailY", 1, 0.18, 0.30],
+    // Q 版小鲸鱼的头发参数走的是另一套命名
+    ["ParamHairFront", 7, 0.10, 0.58]
+  ];
+  var hairRig = { core: null, items: [], lastX: 0 };
+
+  function buildHairRig(core) {
+    var items = [];
+    var ids = (core && core._parameterIds) || [];
+    HAIR_SPEC.forEach(function (spec, gi) {
+      var prefix = spec[0], n = spec[1], amp = spec[2], sp = spec[3];
+      for (var i = 1; i <= n; i++) {
+        var id = prefix + i;
+        if (ids.indexOf(id) < 0) continue;
+        items.push({
+          id: id,
+          amp: amp * Math.max(0.45, 1 - (i - 1) * 0.18),
+          speed: sp + (i - 1) * 0.06,
+          phase: gi * 0.7 + i * 0.55,
+          sign: (i % 2) ? 1 : -1
+        });
+      }
+    });
+    hairRig.core = core;
+    hairRig.items = items;
+    if (items.length) console.info("[hair] 接管 " + items.length + " 个头发/尾巴参数");
+  }
+
+  function applyHairLife(core, t) {
+    if (hairRig.core !== core) buildHairRig(core);
+    if (!hairRig.items.length) return;
+    // 头发有惯性：用"上一帧的追踪值"当驱动源，看起来会晚半拍
+    var lead = (TRACK.x + hairRig.lastX) * 0.5;
+    hairRig.lastX = TRACK.x;
+    for (var k = 0; k < hairRig.items.length; k++) {
+      var it = hairRig.items[k];
+      var v = Math.sin(t * it.speed + it.phase) * it.amp + lead * it.amp * 2.6 * it.sign;
+      try { core.setParameterValueById(it.id, v); } catch (e) { /* 忽略 */ }
+    }
+  }
+
+  function applyIdleBreath(core) {
+    var t = (performance.now() - breathT0) / 1000;
+    // 呼吸 0~1，约 4.2 秒一个来回
+    var breath = (Math.sin((t * Math.PI * 2) / 4.2) + 1) / 2;
+    var sway = Math.sin(t * 0.62) * 2.4;          // 身体左右轻晃
+    var nod = Math.sin(t * 0.47 + 0.7) * 1.8;     // 头轻轻点头
+    try {
+      core.setParameterValueById("ParamBreath", breath);
+      // 呼吸本身带来的细微起伏，叠加在追踪之上（幅度很小，不会盖掉追踪）
+      core.setParameterValueById("ParamBodyAngleY", -breath * 1.2);
+    } catch (e) { /* 换皮后可能没这些参数，忽略 */ }
+    // 追踪负责角度；没人追的时候它会自己平滑回 0
+    applyTracking(core);
+    // 没在追踪时补一点点"活着"的微晃（有追踪时叠在追踪值上，幅度 0.35）
+    try {
+      if (!TRACK.on) {
+        var ax = TRACK.x * 30 * TRACK_HEAD_RATIO, bx = TRACK.x * 10 * TRACK_BODY_RATIO;
+        core.setParameterValueById("ParamAngleX", ax + sway * 0.35);
+        core.setParameterValueById("ParamAngleY", -TRACK.y * 30 * TRACK_HEAD_RATIO + nod * 0.35);
+        core.setParameterValueById("ParamBodyAngleX", bx + sway * 0.35);
+      }
+    } catch (e) { /* 忽略 */ }
+    // 注意：不写 ParamAngleZ —— 那是物理的活儿
+    applyHairLife(core, t);
+  }
+
   function applyProcFrame() {
-    if (!procAnim || !model) return;
+    if (!model) return;
     var core = model.internalModel && model.internalModel.coreModel;
     if (!core) return;
+    if (petFeedback && applyPetFeedback(core, performance.now())) return;
+    if (!procAnim) { applyIdleBreath(core); return; }
     var t = (performance.now() - procAnim.t0) / 1000;
     var loopT = Math.min(t, procAnim.dur);
     var tracks = procAnim.tracks;
@@ -2589,6 +4492,24 @@
     }
   }
 
+  /* 随机小动作：空闲时每隔 22~40 秒自己动一下，别像个雕塑 */
+  var idleActionTimer = null;
+
+  function scheduleIdleAction() {
+    if (idleActionTimer) clearTimeout(idleActionTimer);
+    var wait = 22000 + Math.random() * 18000;
+    idleActionTimer = setTimeout(function () {
+      try {
+        if (ready && model && !procAnim && !dragCrying && document.visibilityState === "visible") {
+          var pool = ["Tap_Nod", "Action_LookAround", "Action_Shake", "Action_Jump"];
+          var pick = pool[Math.floor(Math.random() * pool.length)];
+          if (Math.random() < 0.65) playProcedural(pick, 0);
+        }
+      } catch (e) { /* 忽略 */ }
+      scheduleIdleAction();
+    }, wait);
+  }
+
   function installProcDriver(m) {
     if (!m || procDriverModel === m) return;
     installProcDriverOn(m);
@@ -2600,6 +4521,15 @@
     im.on("afterMotionUpdate", applyProcFrame);
     procDriverModel = m;
   }
+
+  /* 首次加载、切换模型、从设置面板热切换，走的都是不同代码路径；
+     这里用个便宜的轮询兜底：只要模型换了就把每帧驱动重新挂上。 */
+  try { scheduleIdleAction(); } catch (e) {}
+  var ensureProcDriverTimer = setInterval(function () {
+    try {
+      if (ready && model && procDriverModel !== model) installProcDriver(model);
+    } catch (e) { /* 忽略 */ }
+  }, 1500);
 
   function playProcedural(name, backMs) {
     var def = PROC_TRACKS[name];
@@ -2721,22 +4651,10 @@
     if (el) el.textContent = text;
   }
 
-  /* 就绪后的一段"打招呼"：睁眼 → 开心表情 → Tap（打招呼）→ 自动回 Idle。
-     后端还没起来时先在卡片上显示进度，别让用户对着空白猜。 */
+  /* 模型加载完成就立刻唤醒；后端连接状态由上面的独立轮询负责。 */
   async function wakeSequence() {
     if (wakeDone) return;
     wakeDone = true;
-
-    setWakeText("正在连接后端…");
-    var deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      try {
-        var r = await fetch("/api/state", { cache: "no-store" });
-        if (r.ok) break;
-      } catch (e) { /* 后端还在起 */ }
-      await new Promise(function (res) { setTimeout(res, 400); });
-    }
-
     if (placeholder) placeholder.style.display = "none";
 
     forceEyesOpen();
@@ -2904,7 +4822,8 @@
 
   /* 换模型时也带上同一个版本号（MODEL_VERSION 在上面定义过） */
   function modelURL(profile) {
-    return "/static/models/" + MODEL_DIR + "/" + profile.file + "?v=" + MODEL_VERSION;
+    return "/static/models/" + activeDir + "/" + String(profile.file).split("/")
+      .map(encodeURIComponent).join("/") + "?v=" + MODEL_VERSION;
   }
 
   /* 桌面版里让主进程把窗口高度调一下：
@@ -2956,6 +4875,8 @@
       // 4) 字典 + 归位清单跟着换，重新量尺寸、重新记基线（两套参数完全不同）
       applyProfile(target);
       ready = true;
+      installProcDriver(model);       // 每帧呼吸（物理据此摆动头发和尾巴）
+      scheduleIdleAction();           // 空闲时随机自个儿动一下
       if (target === PROFILES.big) requestWindowHeight(940);   // 大鲸鱼给高一点的窗口
       else requestWindowHeight(800);
       fit();
@@ -2976,6 +4897,88 @@
       if (switchBtn) { switchBtn.disabled = false; switchBtn.textContent = "一键变身"; }
     }
   }
+
+  /* ---------- 通用模型加载（设置面板用）：dir + file 都能随便给 ---------- */
+  function profileForFile(dir, file) {
+    if (file === PROFILES.small.file) return PROFILES.small;
+    if (file === PROFILES.big.file) return PROFILES.big;
+    // 陌生模型：拿小鲸鱼那套字典当模板，表情/动作对不上会自动跳过并 warn
+    return Object.assign({}, PROFILES.small, {
+      key: "custom",
+      file: file,
+      label: String(dir || file).replace(".model3.json", ""),
+      props: [],
+      parts: [],
+      switchOff: [],
+      tearTop: 0.5,
+      fallbackMotion: "Tap"
+    });
+  }
+
+  async function loadModelFromSettings(dir, file) {
+    if (!file) throw new Error("模型文件名是空的");
+    if (switching) throw new Error("正在切换模型，稍后再试");
+    if (!app) throw new Error("渲染器还没就绪");
+
+    switching = true;
+    var prevDir = activeDir;
+    var target = profileForFile(dir, file);
+    try {
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+      if (motionTimer) { clearTimeout(motionTimer); motionTimer = null; }
+      if (ready && model) resetModel();
+
+      var old = model;
+      model = null;
+      ready = false;
+      pending = null;
+      if (old) {
+        try { app.stage.removeChild(old); } catch (e) { /* 已不在舞台 */ }
+        try { old.destroy({ children: true, texture: true, baseTexture: true }); } catch (e) { /* 忽略 */ }
+      }
+
+      activeDir = dir || MODEL_DIR;
+      var next = await PIXI.live2d.Live2DModel.from(modelURL(target), {
+        autoInteract: true,
+        autoUpdate: true
+      });
+      if (next.anchor) next.anchor.set(0.5, 0.5);
+      app.stage.addChild(next);
+      model = next;
+      suppressArtifactDrawables(next);
+
+      applyProfile(target);
+      ready = true;
+      requestWindowHeight(target === PROFILES.big ? 940 : 800);
+      fit();
+      captureRestParams();
+      resetModel();
+      installIdleLoop();
+      forceEyesOpen();
+      playMotion("Idle");
+
+      if (placeholder) placeholder.style.display = "none";
+      if (switchBtn) switchBtn.title = "当前：" + target.label;
+      console.info("[live2d] 设置面板切到 " + target.label + "（" + file + "）");
+      return target.label;
+    } catch (err) {
+      activeDir = prevDir;                 // 失败就回到原来那套，别把目录改坏
+      console.warn("[live2d] 设置面板换模型失败", err);
+      throw new Error(err && err.message ? err.message : "未知错误");
+    } finally {
+      switching = false;
+    }
+  }
+
+  window.petLoadModel = loadModelFromSettings;
+
+  // 设置面板用：问一句"现在用的哪个模型文件"
+  window.petCurrentModel = function () {
+    return {
+      dir: activeDir,
+      file: (activeProfile && activeProfile.file) || MODEL_FILE
+    };
+  };
 
   if (switchBtn) switchBtn.addEventListener("click", switchModel);
 
@@ -3452,34 +5455,212 @@
   window.petBoardMap = function () { var rows = boardMap(); try { console.table(rows); } catch (e) {} return rows; };
 
   /* ==================================================================
-     滚轮缩放（0.5x ~ 2.0x，每格 5%）
+     滚轮缩放（方案 A：按 getBounds 动态算上限，永不切割）
      ------------------------------------------------------------------
-     没有改 app.stage.scale：stage 缩放会把容器里的所有子对象一起缩，
+     不碰 app.stage.scale：stage 缩放会把容器里所有子对象一起缩，
      fit() 的贴合计算会算错、贴图也会糊。改成 fit() 里乘一个用户系数，
-     模型永远是"按容器贴好 × 用户缩放"。 */
-  var ZOOM_MIN = 0.5, ZOOM_MAX = 2.0, ZOOM_STEP = 0.05;
-  var userZoom = 1;
+     模型永远是"按容器贴好 × 用户缩放"，缩放上限由包围盒实时算出来。
+     ------------------------------------------------------------------ */
+  var EDGE_MARGIN = 24;      // 模型四周至少留 24px，别贴死容器边（裁掉头发/裙摆）
+  var MIN_ZOOM = 0.1;        // 最小缩放为贴合基准的 10%，允许缩成角落小点
+  var MIN_SCALE = 0.1;       // baseScale 尚未计算时的绝对兜底
+  var MAX_ZOOM = 2.0;        // 相对贴合基准的最大放大倍数（边缘仍按容器夹紧，放大不会切边）
+  var MODEL_BOOST = 1.45;    // 视觉放大系数：内部画布留白大，按 1.0 贴合会显得模型太小
+  var ZOOM_FACTOR = 1.08;    // 每格滚轮 ×1.08（原来固定 +5%，模型大时手感差太多）
+  var FIT_FACTOR = 1.0;      // 初始大小 = 原来的 0.1.0 版本（贴合容器，不再缩成手办）
+  var userZoom = 1;          // 相对"贴合容器"的倍数，1 = 刚好装满
+  var baseScale = 0;         // fit() 算出来的贴合比例（不含用户缩放）
+  var lastScale = 0;         // 当前真实 model.scale，供百分比显示 / 上限换算
+  var refW = 0, refH = 0;    // 初始窗口内容尺寸 = 布局基准。窗口被撑大后仍用它算 baseScale，
+                             // 否则容器变大 → 基准变大 → 又请求变大，正反馈直接爆炸。
+  var refWinW = 0, refWinH = 0;   // 初始"窗口内容"尺寸（含 padding），缩小回默认时的目标
+  var fitBaseScale = 0;           // 固定紧凑窗口的基准，切换全屏时不随窗口尺寸跳变
   var zoomToastTimer = null;
+
+  function isFinitePositive(value) {
+    return typeof value === "number" && isFinite(value) && value > 0;
+  }
 
   function showZoomToast() {
     if (!zoomToast) return;
-    zoomToast.textContent = "缩放 " + Math.round(userZoom * 100) + "%";
+    var pct = baseScale > 0 ? Math.round((lastScale / baseScale) * 100) : Math.round(userZoom * 100);
+    zoomToast.textContent = "缩放 " + pct + "%";
     zoomToast.classList.add("is-on");
     if (zoomToastTimer) clearTimeout(zoomToastTimer);
     zoomToastTimer = setTimeout(function () { zoomToast.classList.remove("is-on"); }, 900);
   }
 
-  function applyZoom(action) {                 // "in" / "out" / "reset"
-    var next = action === "reset" ? 1
-             : (action === "in" ? userZoom + ZOOM_STEP : userZoom - ZOOM_STEP);
-    next = Math.round(next * 100) / 100;
-    next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next));
-    userZoom = next;
-    fit();
+  /* 最大允许缩放（方案 B：不再被窗口大小卡住）。
+     上限只认屏幕工作区：边到边撑满半屏/全屏都行，超过屏幕才停。
+     getBounds() 给的是当前 scale 下的舞台尺寸，所以先算可用倍数再乘当前 scale。 */
+  function getMaxScale(m) {
+    var fallback = isFinitePositive(baseScale) ? baseScale : MIN_SCALE;
+    try {
+      m = m || model;
+      if (!m || !m.scale || !isFinitePositive(STAGE_MULT)) return fallback;
+      var cur = isFinitePositive(m.scale.x) ? m.scale.x : fallback;
+      var b = m.getBounds();
+      if (!b || !isFinitePositive(b.width) || !isFinitePositive(b.height)) return cur;
+      var wCss = b.width / STAGE_MULT;
+      var hCss = b.height / STAGE_MULT;
+      if (!isFinitePositive(wCss) || !isFinitePositive(hCss)) return cur;
+      var sw = window.screen && isFinitePositive(window.screen.availWidth) ? window.screen.availWidth : 1920;
+      var sh = window.screen && isFinitePositive(window.screen.availHeight) ? window.screen.availHeight : 1080;
+      var availW = Math.max(200, sw - EDGE_MARGIN * 2);
+      var availH = Math.max(200, sh - EDGE_MARGIN * 2);
+      var maxByScreen = cur * Math.min(availW / wCss, availH / hCss);
+      if (!isFinitePositive(maxByScreen)) return cur;
+      return Math.max(cur, maxByScreen);
+    } catch (e) {
+      console.warn('[zoom] 最大缩放计算失败，保留当前比例：', e);
+      return fallback;
+    }
+  }
+
+  /* 把任意目标 scale 夹进 [MIN_SCALE, getMaxScale]，XY 永远同一比例 */
+  function clampScale(s) {
+    try {
+      var min = isFinitePositive(baseScale) ? baseScale * MIN_ZOOM : MIN_SCALE;
+      if (!isFinitePositive(min)) min = MIN_SCALE;
+      if (!isFinitePositive(s)) s = min;
+      var max = getMaxScale(model);
+      if (!isFinitePositive(max) || max < min) max = min;
+      var result = Math.max(min, Math.min(max, s));
+      return isFinitePositive(result) ? result : min;
+    } catch (e) {
+      console.warn('[zoom] 缩放边界计算失败：', e);
+      var safeMin = isFinitePositive(baseScale) ? baseScale * MIN_ZOOM : MIN_SCALE;
+      return isFinitePositive(safeMin) ? safeMin : MIN_SCALE;
+    }
+  }
+
+  /* 让透明窗口跟着模型长（方案 B 的核心）：
+     模型需要多少 CSS 像素 + 两边 24px 边距，就报给主进程去 setBounds；
+     主进程负责夹进屏幕工作区、并以窗口中心为基点撑开。 */
+  function ensureWindowFits() {
+    try {
+      var d = petDesktop();
+      if (!d || typeof d.setContentSize !== "function" || !model || !isFinitePositive(STAGE_MULT)) return;
+      var b = model.getBounds();
+      if (!b || !isFinitePositive(b.width) || !isFinitePositive(b.height)) return;
+      var needW = Math.ceil(b.width / STAGE_MULT + EDGE_MARGIN * 2);
+      var needH = Math.ceil(b.height / STAGE_MULT + EDGE_MARGIN * 2);
+      if (!isFinitePositive(needW) || !isFinitePositive(needH)) return;
+    // 和"窗口内容尺寸"比，不能和容器比：设计布局里容器比窗口窄（有 padding），
+    // 拿容器当基准会一路把窗口越缩越小。
+    var baseW = refWinW || window.innerWidth  || 460;
+    var baseH = refWinH || window.innerHeight || 800;
+    var sw = (window.screen && screen.availWidth)  || 1920;
+    var sh = (window.screen && screen.availHeight) || 1080;
+
+    var wantW = Math.min(Math.max(baseW, needW), sw);
+    var wantH = Math.min(Math.max(baseH, needH), sh);
+    // 2px 内算没变，避免每格滚轮都发一次 IPC
+    if (Math.abs(wantW - window.innerWidth) <= 2 && Math.abs(wantH - window.innerHeight) <= 2) return;
+      if (isFinitePositive(wantW) && isFinitePositive(wantH)) d.setContentSize(wantW, wantH);
+    } catch (e) {
+      console.warn("[zoom] 调整窗口尺寸失败：", e);
+    }
+  }
+
+  /* 放大到超过基准时切"铺满窗口"布局：画布吃掉整个窗口，聊天面板让位，
+     状态条/按钮浮在最上层（不然画布会把它们盖住点不到）。 */
+  /* 只切 class 不够稳：Chromium 在运行期把 .pet-panel 从 flex 改成 absolute 时，
+     偶尔会算出一个 0 高度的包含块（画布跟着变成 1px 高）。所以这里再补一层
+     内联布局：显式写死像素宽高，改完强制重排 + 重设渲染尺寸。 */
+  var largeLayoutOn = false;
+  var largeModeByZoom = false;
+
+  function largeLayout(on) {
+    if (largeLayoutOn === on) return;
+    largeLayoutOn = on;
+    var app = document.querySelector(".app");
+    var panel = document.querySelector(".pet-panel");
+    var chat = document.querySelector(".chat-panel");
+    var bottom = document.getElementById("pet-bottom");
+    if (!app || !panel || !chat || !bottom) return;
+
+    var put = function (el, props) {
+      Object.keys(props).forEach(function (k) { el.style[k] = on ? props[k] : ""; });
+    };
+
+    put(app, { position: "absolute", left: "0", top: "0", right: "0", bottom: "0",
+               width: "100%", height: "100%", display: "block", gap: "0", padding: "0" });
+    put(panel, { position: "absolute", left: "0", top: "0", right: "0", bottom: "0",
+                 display: "block", overflow: "visible", padding: "0", gap: "0" });
+    // 画布容器直接按窗口内容尺寸写死，绕开 0 高度包含块
+    put(container, { position: "absolute", left: "0", top: "0", right: "auto", bottom: "auto",
+                     width: window.innerWidth + "px", height: window.innerHeight + "px",
+                     overflow: "visible", minHeight: "0" });
+    put(chat, { display: "none" });
+    put(bottom, { position: "absolute", left: "8px", right: "8px", bottom: "8px",
+                  top: "auto", zIndex: "8", pointerEvents: "none" });
+
+    // 改完立刻重排一次，并把渲染器重设成新容器尺寸
+    void container.offsetHeight;
+    if (typeof resize === "function") { resize(); }
+    requestAnimationFrame(function () {
+      if (typeof resize === "function") { resize(); }
+    });
+  }
+
+  function syncZoomMode() {
+    // 固定窗口后不再按缩放切"铺满窗口"布局：
+    // 历史上这里会把 body 的 pet-full 拆掉/装回，导致画布包含块塌成 0 高、窗口被反复缩放。
+    // 现在就固定成启动时的透明覆盖布局，放大一律在框内等比缩放。
+    try {
+      if (document.body.classList.contains("pet-full")) return;
+      document.body.classList.add("pet-full");
+      var d = petDesktop();
+      if (d && typeof d.setLargeMode === "function") d.setLargeMode(true);
+    } catch (e) { /* 网页版忽略 */ }
+  }
+
+
+  // Electron 主进程按模型尺寸撑窗口后，内容区尺寸会变：跟着把画布容器改大
+  window.addEventListener("resize", function () {
+    // 主进程调整窗口后 ResizeObserver 会重建 PIXI 画布。
+  });
+
+  function applyScale(scale) {
+    try {
+      if (!model || !isFinitePositive(baseScale) || !isFinitePositive(scale) || !model.scale ||
+          typeof model.scale.set !== 'function') return;
+      var s = clampScale(scale);
+      if (!isFinitePositive(s)) return;
+      var nextZoom = s / baseScale;
+      if (!isFinitePositive(nextZoom)) return;
+      model.scale.set(s, s);
+      lastScale = s;
+      userZoom = nextZoom;
+      syncZoomMode();
+      fit();
+    } catch (e) {
+      console.error('[zoom] 应用缩放失败，已跳过本次滚轮：', e);
+    }
+  }
+
+  function applyZoom(action) {              // "in" / "out" / "reset"
+    if (!model) return;
+    if (action === "reset") {
+      userZoom = 1;
+      fit();                                // 重置 = 回到"刚好贴合可用区"
+    } else {
+      var step = action === "in" ? ZOOM_FACTOR : 1 / ZOOM_FACTOR;
+      var base = lastScale > 0 ? lastScale : (baseScale * userZoom);
+      applyScale(base * step);
+    }
     showZoomToast();
     try { localStorage.setItem("pet.zoom", String(userZoom)); } catch (e) {}
   }
   window.petZoom = applyZoom;
+  window.petMaxScale = function () { return getMaxScale(model); };
+  window.petZoomState = function () {       // 调试：控制台查缩放三件套
+    return { baseScale: baseScale, lastScale: lastScale, userZoom: userZoom,
+             max: getMaxScale(model), refW: refW, refH: refH,
+             cw: container.clientWidth, ch: container.clientHeight,
+             large: document.documentElement.classList.contains("pet-zoom-large") };
+  };
 
   /* 滚轮缩放只认画布：侧边栏 / 表情面板 / 状态条 / 聊天区滚轮一律不缩放。
      面板自己还会 stopPropagation（见 installWheelGuards），双保险，
@@ -3490,9 +5671,22 @@
   }
 
   window.addEventListener("wheel", function (ev) {
-    if (!inZoomZone(ev.target)) return;      // 面板里滚 → 只滚面板，别动模型
-    ev.preventDefault();
-    applyZoom(ev.deltaY < 0 ? "in" : "out");
+    try {
+      if (!inZoomZone(ev.target) || !isFinitePositive(baseScale)) return;
+      ev.preventDefault();
+      var cur = isFinitePositive(lastScale) ? lastScale : baseScale * userZoom;
+      var maxScale = baseScale * MAX_ZOOM;
+      var minScale = baseScale * MIN_ZOOM;
+      if (!isFinitePositive(cur) || !isFinitePositive(maxScale) || !isFinitePositive(minScale)) return;
+      var target = cur * (ev.deltaY < 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR);
+      if (!isFinitePositive(target)) return;
+      target = Math.max(minScale, Math.min(maxScale, target));
+      applyScale(target);
+      showZoomToast();
+      try { localStorage.setItem("pet.zoom", String(userZoom)); } catch (storageError) {}
+    } catch (e) {
+      console.error('[zoom] 滚轮缩放处理失败：', e);
+    }
   }, { passive: false });
 
   /* 给所有 UI 面板挂一层"滚轮不外泄"的护栏：
@@ -3501,7 +5695,7 @@
      注意**不能**把 .pet-panel 列进来——它是画布的祖先，挡住它等于把"画布滚轮缩放"也挡死。 */
   function installWheelGuards() {
     var panels = document.querySelectorAll(
-      ".action-dock, .chat-panel, .chat-log, .stat-panel, .btn-row, .panel-head, .expr-dock, .pet-bottom"
+      ".action-dock, .chat-panel, .chat-log, .stat-panel, .btn-row, .panel-head, .expr-dock, .pet-bottom, .settings-overlay"
     );
     Array.prototype.forEach.call(panels, function (el) {
       el.addEventListener("wheel", function (ev) { ev.stopPropagation(); }, { passive: true });
@@ -3518,7 +5712,8 @@
 
   try {
     var savedZoom = parseFloat(localStorage.getItem("pet.zoom"));
-    if (savedZoom >= ZOOM_MIN && savedZoom <= ZOOM_MAX) userZoom = savedZoom;
+    // 只做"是不是个正常正数"的粗略校验，真正的上下限交给 fit()/clampScale() 按窗口算
+    if (isFinite(savedZoom) && savedZoom > 0 && savedZoom < 100) userZoom = savedZoom;
   } catch (e) {}
 
   /* 调试用：控制台可查 __pet.model / __pet.expressions()，排查表情名字对不上用 */
@@ -3717,6 +5912,19 @@
        ①主进程 ipc（pet:cry）——权威，失焦、被系统拖拽抢事件都不影响；
        ②shell 的 postMessage——网页里（非 Electron）或旧 preload 的兜底。
      beginDragCry / endDragCry 自己是幂等的，重复收到不会抖。 */
+  /* 全屏覆盖：preload 把"拖窗口"换成"拖模型"，这里接住位移 */
+  window.addEventListener("message", function (ev) {
+    var d = ev && ev.data;
+    if (!d || d.source !== "pet-shell" || d.type !== "model-drag") return;
+    if (d.action === "move") {
+      if (!document.body.classList.contains("pet-full")) return;
+      moveModelBy(d.dx || 0, d.dy || 0);
+    } else if (d.action === "end") {
+      if (!document.body.classList.contains("pet-full")) return;
+      saveModelOffset();
+    }
+  });
+
   function installDragBridge() {
     var viaIpc = false;
     if (window.petDesktop && typeof window.petDesktop.onCry === "function") {
@@ -3750,26 +5958,265 @@
     });
   }
 
-  /* ---------- 贴合容器：缩放 + 居中 ---------- */
-  function fit() {
-    if (!model) return;
-    var w = container.clientWidth;
-    var h = container.clientHeight;
-    if (!w || !h) return;
+  /* ---------- 聊天框展开/收起时的模型避让（带缓动） ----------
+     chatShiftX / chatShiftY = 模型当前左移/上浮量（CSS 像素）；
+     fit() 只按这两个值摆位置，chatShiftTick 每帧吃掉 16% 差距 → 滑过去，不瞬移。
+     左上避让的目标不是死写 180，而是按"聊天卡片宽度"和"模型上方余量"算，
+     既躲开卡片，又保证模型自己不会被窗口顶边切掉。 */
+  var chatShiftX = 0;
+  var chatShiftY = 0;
+  var chatShiftAnimating = false;
 
-    // 用 internalModel 的原始画布尺寸算缩放；model.width 会随 scale 变，拿它当分母会算错
+  function chatShiftDesired() {
+    /* 0.2.2 起不再挪模型：聊天改成贴右下角的窄卡片，靠"卡片够窄 + 半透明"避让。
+       模型开合聊天都不移动，不会出现"一开聊天整个人往左上跑"的偏移感。 */
+    return { x: 0, y: 0 };
+    /* 旧逻辑保留参考：按聊天宽度左移、按上方余量上浮（需要恢复时把上面的 return 删掉）
+    var out = { x: 0, y: 0 };
+    try {
+      var panel = document.getElementById("chat-panel");
+      if (!panel || !document.body.classList.contains("pet-full")) return out;
+      if (panel.classList.contains("is-hidden") || panel.style.display === "none") return out;
+      var cw = (container && container.clientWidth) || window.innerWidth || 460;
+      var chh = (container && container.clientHeight) || window.innerHeight || 800;
+      var chatW = panel.offsetWidth || Math.min(380, cw * 0.42);
+      out.x = Math.min(chatW * 0.42 + 6, cw * 0.22);
+      var inkH = 0;
+      try { if (model && model.getBounds) inkH = model.getBounds().height / STAGE_MULT; } catch (e) { inkH = 0; }
+      var topRoom = isFinitePositive(inkH) ? Math.max(0, (chh - inkH) / 2 - 6) : chh * 0.08;
+      out.y = Math.min(180, chh * 0.22, topRoom + chh * 0.06);
+    } catch (e) { return { x: 0, y: 0 }; }
+    return out;
+    */
+  }
+
+  function chatShiftTick() {
+    var target = chatShiftDesired();
+    var dx = target.x - chatShiftX;
+    var dy = target.y - chatShiftY;
+    if (!isFinite(dx) || !isFinite(dy)) { chatShiftAnimating = false; return; }
+    if (Math.abs(dx) < 0.6 && Math.abs(dy) < 0.6) {
+      chatShiftX = target.x; chatShiftY = target.y;
+      chatShiftAnimating = false;
+      fit();
+      return;
+    }
+    chatShiftX += dx * 0.16;          // 约 0.25 秒到位
+    chatShiftY += dy * 0.16;
+    fit();
+    requestAnimationFrame(chatShiftTick);
+  }
+
+  function startChatShift() {
+    if (chatShiftAnimating) return;
+    chatShiftAnimating = true;
+    requestAnimationFrame(chatShiftTick);
+  }
+  window.petChatShiftAnimate = startChatShift;
+
+  /* 聊天面板不管是点悬浮球、点 ✕ 还是从动作面板切回来，class 一变就重新算目标 */
+  (function watchChatPanel() {
+    var panel = document.getElementById("chat-panel");
+    if (!panel) return;
+    if (typeof MutationObserver === "function") {
+      new MutationObserver(function () { startChatShift(); })
+        .observe(panel, { attributes: true, attributeFilter: ["class", "style"] });
+    }
+    startChatShift();
+  })();
+
+  /* ---------- 贴合"剩余可视区"：缩放 + 居中 ----------
+     0.2.3：不再按设计窗口/屏幕算，也不再"放大就把窗口撑大"。
+     可用区域 = 画布容器（它已经被状态条/按钮/聊天框挤掉），
+     基准 = min(可用宽 × 0.9 / 模型宽, 可用高 × 0.9 / 模型高)，
+     所以窗口多大、聊天框开没开，模型都完整落在剩下的地方，不会被切。 */
+  function fit() {
+    try {
+      if (!model || !container || !model.scale || typeof model.scale.set !== 'function') return;
+      if (!isFinitePositive(STAGE_MULT)) return;
+      var w = container.clientWidth * STAGE_MULT;
+      var h = container.clientHeight * STAGE_MULT;
+      if (!isFinitePositive(w) || !isFinitePositive(h)) return;
+      var nw = model.internalModel && model.internalModel.width;
+      var nh = model.internalModel && model.internalModel.height;
+      if (!isFinitePositive(nw) || !isFinitePositive(nh)) return;
+
+      /* 视觉贴合：internalModel 的宽高含大量透明留白，按它算会显得只有半个身子大。
+         改成量"真实墨水包围盒"（model.getBounds()）：把墨水高度撑到容器的 FIT_FILL，
+         初始约占屏幕高度 60%~65%，同时给滚轮留出 1.2 倍放大余量，任何缩放都不越过容器边缘。 */
+      var fill = 0.82;
+      var cwCss = w / STAGE_MULT, chCss = h / STAGE_MULT;
+      var curScale = isFinitePositive(model.scale.x) ? model.scale.x : 1;
+      var inkW = 0, inkH = 0;
+      try {
+        var inkBox = model.getBounds();
+        if (inkBox) { inkW = inkBox.width / STAGE_MULT; inkH = inkBox.height / STAGE_MULT; }
+      } catch (boundsError) { inkW = 0; inkH = 0; }
+
+      var edge = 0, fitScale = 0;
+      if (isFinitePositive(inkW) && isFinitePositive(inkH) && isFinitePositive(curScale)) {
+        fitScale = curScale * Math.min((cwCss * fill) / inkW, (chCss * fill) / inkH);
+        edge = fitScale * (0.99 / fill);      // 墨水刚好贴到容器 99% 时的比例上限
+      }
+      if (!isFinitePositive(fitScale) || !isFinitePositive(edge)) {
+        // 包围盒量不到（加载中/异常）时退回 internalModel 估算，绝不让 layout 依赖坏数据
+        var candidateScale = Math.min((w * 0.9) / nw, (h * 0.9) / nh);
+        if (!isFinitePositive(candidateScale)) return;
+        var edgeW = (w * 0.98) / nw;
+        var edgeH = (h * 0.98) / nh;
+        if (!isFinitePositive(edgeW) || !isFinitePositive(edgeH)) return;
+        edge = Math.min(edgeW, edgeH);
+        fitScale = Math.min(candidateScale * MODEL_BOOST, edge);
+      }
+      if (!isFinitePositive(fitScale) || !isFinitePositive(edge)) return;
+      baseScale = fitScale;
+      if (!isFinitePositive(baseScale)) return;
+
+      if (!isFinite(userZoom)) userZoom = 1;
+      userZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, userZoom));
+      var scale = baseScale * userZoom;
+      if (!isFinitePositive(scale)) return;
+      // 窗口固定大小：无论哪种布局都按容器切边，模型只能等比缩在框里，绝不越界被裁
+      if (scale > edge) scale = edge;
+      if (!isFinitePositive(scale)) return;
+      var nextZoom = scale / baseScale;
+      if (!isFinitePositive(nextZoom)) return;
+
+      model.scale.set(scale, scale);
+      lastScale = scale;
+      userZoom = nextZoom;
+      if (model.anchor && typeof model.anchor.set === 'function') model.anchor.set(0.5, 0.5);
+      var mh = nh * scale;
+      if (!isFinitePositive(mh)) return;
+      /* 聊天框展开时模型上浮/左移避让：chatShiftX/Y 是带缓动的当前偏移（CSS 像素），
+         由 chatShiftTick 每帧推着走，fit() 只负责按这个值摆放，所以不会瞬移。 */
+      var shiftX = isFinitePositive(chatShiftX) ? chatShiftX * STAGE_MULT : 0;
+      var shiftY = isFinitePositive(chatShiftY) ? chatShiftY * STAGE_MULT : 0;
+      model.position.set(
+        w / 2 + MODEL_OFF.x * STAGE_MULT - shiftX,
+        h / 2 + Math.max(0, h - mh) * 0.08 + MODEL_OFF.y * STAGE_MULT - shiftY
+      );
+      clampModelOffset();
+      placeModel();
+      syncModelHit();
+      syncZoomMode();
+    } catch (e) {
+      console.error('[fit] 模型布局计算失败，本帧跳过：', e);
+    }
+  }
+
+  /* ---------- 全屏模式：拖拽 = 挪模型 ----------
+     MODEL_OFF 存的是 CSS 像素，相对"居中位置"的偏移；
+     每次 fit/拖拽后都夹一遍，保证模型不会被拖出屏幕。 */
+  var MODEL_OFF = { x: 0, y: 0 };
+  var MODEL_OFF_KEY = "pet.modelOffset";
+
+  function placeModel() {
+    if (!model) return;
     var nw = (model.internalModel && model.internalModel.width) || 1;
     var nh = (model.internalModel && model.internalModel.height) || 1;
-    // 先按容器贴好，再乘用户滚轮缩放（0.5~2.0），两者互不干扰
-    var scale = Math.min(w / nw, h / nh) * 0.98 * userZoom;
-
-    model.scale.set(scale);
-    if (model.anchor) model.anchor.set(0.5, 0.5);
-    // 稍微往下压一点：模型自己身上有透明留白，居中会显得悬在半空，
-    // 往下挪 12% 的剩余空间，看着像"站在状态条上"。
-    var mh = nh * scale;
-    model.position.set(w / 2, h / 2 + Math.max(0, h - mh) * 0.12);
+    var w = container.clientWidth * STAGE_MULT;
+    var h = container.clientHeight * STAGE_MULT;
+    var mh = nh * lastScale;
+    var shiftX = isFinitePositive(chatShiftX) ? chatShiftX * STAGE_MULT : 0;
+    var shiftY = isFinitePositive(chatShiftY) ? chatShiftY * STAGE_MULT : 0;
+    model.position.set(
+      w / 2 + MODEL_OFF.x * STAGE_MULT - shiftX,
+      h / 2 + Math.max(0, h - mh) * 0.08 + MODEL_OFF.y * STAGE_MULT - shiftY
+    );
   }
+
+  /* 把偏移夹回去：模型包围盒必须留在窗口里（留 8px 余量） */
+  function clampModelOffset() {
+    if (!model) return;
+    var M = STAGE_MULT;
+    var vw = container.clientWidth;
+    var vh = container.clientHeight;
+    var nw = (model.internalModel && model.internalModel.width) || 1;
+    var nh = (model.internalModel && model.internalModel.height) || 1;
+    var mw = (nw * lastScale) / M;      // 模型的 CSS 宽高
+    var mh = (nh * lastScale) / M;
+    var baseX = vw / 2;
+    var baseY = vh / 2 + Math.max(0, vh - mh) * 0.08;
+    var pad = 8;
+    // 允许的 x 范围：模型中心能待的地方
+    var minX = pad + mw / 2 - baseX;
+    var maxX = vw - pad - mw / 2 - baseX;
+    var minY = pad + mh / 2 - baseY;
+    var maxY = vh - pad - mh / 2 - baseY;
+    if (minX > maxX) { minX = maxX = 0; }
+    if (minY > maxY) { minY = maxY = 0; }
+    MODEL_OFF.x = Math.max(minX, Math.min(maxX, MODEL_OFF.x));
+    MODEL_OFF.y = Math.max(minY, Math.min(maxY, MODEL_OFF.y));
+  }
+
+  function moveModelBy(dxCss, dyCss) {
+    MODEL_OFF.x += dxCss || 0;
+    MODEL_OFF.y += dyCss || 0;
+    clampModelOffset();
+    placeModel();
+    syncModelHit();
+  }
+  window.petMoveModelBy = moveModelBy;
+  window.petModelOffset = function () { return { x: MODEL_OFF.x, y: MODEL_OFF.y }; };
+
+  function saveModelOffset() {
+    try { localStorage.setItem(MODEL_OFF_KEY, JSON.stringify(MODEL_OFF)); } catch (e) {}
+  }
+
+  function loadModelOffset() {
+    try {
+      var raw = localStorage.getItem(MODEL_OFF_KEY);
+      if (!raw) return;
+      var v = JSON.parse(raw);
+      if (v && isFinite(v.x) && isFinite(v.y)) { MODEL_OFF.x = +v.x; MODEL_OFF.y = +v.y; }
+    } catch (e) {}
+  }
+
+  /* 让"模型接球层"精确盖住模型包围盒（全屏模式下唯一的可点区域） */
+  function syncModelHit() {
+    try {
+      var hit = document.getElementById("model-hit");
+      if (!hit || !model || !isFinitePositive(STAGE_MULT)) return;
+      var b = model.getBounds();
+      if (!b || !isFinite(b.x) || !isFinite(b.y) || !isFinitePositive(b.width) || !isFinitePositive(b.height)) {
+        hit.style.display = "none";
+        return;
+      }
+      hit.style.display = "block";
+      hit.style.left = Math.round(b.x / STAGE_MULT) + "px";
+      hit.style.top = Math.round(b.y / STAGE_MULT) + "px";
+      hit.style.width = Math.round(b.width / STAGE_MULT) + "px";
+      hit.style.height = Math.round(b.height / STAGE_MULT) + "px";
+    } catch (e) { console.warn("[model-hit] 边界框同步失败：", e); }
+  }
+  window.petSyncModelHit = syncModelHit;
+
+  /* 全屏模式下 window 尺寸变了：画布跟着改，模型重排 */
+  window.addEventListener("resize", function () {
+    setTimeout(function () {
+      if (typeof window.petRefit === "function") window.petRefit();
+    }, 60);
+  });
+
+  /* 聊天框开合 / 窗口尺寸变化后重排一次 */
+  window.petRefit = function () {
+    try { resize(); } catch (e) { fit(); }
+  };
+
+  /* ---------- 聊天放在模型下方 ----------
+     body.pet-full.chat-on 时，模型容器底边抬起"聊天高度 + 16px"，聊天卡固定在下半部分。
+     模型只按剩下的高度等比缩放、水平居中不变 → 不遮挡、也不左右/上下跳。
+     启动时聊天默认展开，这里补一次 body 类同步（不碰窗口尺寸）。 */
+  setTimeout(function () {
+    try {
+      if (!document.body.classList.contains("pet-full")) return;
+      var panel = document.getElementById("chat-panel");
+      var hidden = !!(panel && (panel.classList.contains("is-hidden") || panel.style.display === "none"));
+      document.body.classList.toggle("chat-on", !hidden);
+      if (!hidden && typeof window.petRefit === "function") window.petRefit();
+    } catch (e) { console.warn("[chat] 启动同步布局失败：", e); }
+  }, 1600);
 
   function resize() {
     if (!app) return;
@@ -3780,8 +6227,8 @@
       try { app.renderer.resolution = dpr; } catch (e) { /* 极个别驱动会拒绝，忽略即可 */ }
     }
     app.renderer.resize(
-      Math.max(1, container.clientWidth),
-      Math.max(1, container.clientHeight)
+      Math.max(1, Math.round(container.clientWidth  * STAGE_MULT)),
+      Math.max(1, Math.round(container.clientHeight * STAGE_MULT))
     );
     fit();
   }
@@ -3804,15 +6251,31 @@
   }
 
   /* ---------- 舞台：PIXI 应用 + 透明背景 ---------- */
+  /* 舞台按容器的 2 倍开（蓝图那套 window.innerWidth * 2 的思路）：
+     画布逻辑尺寸是容器的两倍、CSS 再缩回 100%，等于固定 2 倍超采样；
+     模型放大时像素不会立刻糊，居中坐标也按 2 倍算，不容易被边缘切掉。 */
+  var STAGE_MULT = 2;
+  window.STAGE_MULT = STAGE_MULT;
+
+  // 全屏透明覆盖：Electron 里让布局变成"浮层"，浏览器里保持原来的双栏
+  if (window.petDesktop) {
+    loadModelOffset();
+    try { if (window.petDesktop.setModelDrag) window.petDesktop.setModelDrag(false); } catch (e) {}
+  }
+
   function createStage() {
     app = new PIXI.Application({
-      width:  Math.max(1, container.clientWidth),
-      height: Math.max(1, container.clientHeight),
+      width:  Math.max(1, Math.round(container.clientWidth  * STAGE_MULT)),
+      height: Math.max(1, Math.round(container.clientHeight * STAGE_MULT)),
       backgroundAlpha: 0,
       antialias: true,
-      autoDensity: true,
-      resolution: Math.min(window.devicePixelRatio || 1, 2)
+      autoDensity: false,
+      resolution: 1
     });
+    // CSS 拉满容器，逻辑尺寸的两倍就变成 2× 超采样
+    app.view.style.width = "100%";
+    app.view.style.height = "100%";
+    app.view.style.display = "block";
     container.appendChild(app.view);
 
     if (window.ResizeObserver) {
@@ -3822,11 +6285,14 @@
     }
     window.addEventListener("resize", resize);
     watchDpr();
+    // 两块脚本是两个作用域，心跳挂在 window 上
+    if (typeof window.startProactiveHeartbeat === "function") window.startProactiveHeartbeat();
   }
 
   /* ---------- 模型加载：多个地址依次尝试 ---------- */
   async function loadModel() {
     var lastError = null;
+    setWakeText("正在加载蓝汐模型…");
     for (var i = 0; i < MODELS.length; i++) {
       try {
         return await PIXI.live2d.Live2DModel.from(MODELS[i], {
@@ -3838,6 +6304,7 @@
         console.warn("[live2d] 模型地址不可用，换下一个：", MODELS[i], err && err.message);
       }
     }
+    console.error("[live2d] 所有模型地址都失败了，试过：", MODELS);
     throw lastError || new Error("没有可用的模型地址");
   }
 
@@ -3870,6 +6337,7 @@
     }
 
     try {
+      setWakeText("正在初始化 PIXI 舞台…");
       createStage();
     } catch (err) {
       return fail("PIXI 初始化失败（浏览器可能禁用了 WebGL）", err);
@@ -3881,12 +6349,30 @@
       model.anchor.set(0.5, 0.5);
       suppressArtifactDrawables(model);      // 掐掉大鲸鱼鼻子上的黑块图元
       fit();
+      // 模型已挂上透明舞台，先移除占位层，不等人格、状态接口或欢迎动作。
+      if (placeholder) placeholder.style.display = "none";
 
-      // 占位图先留着：里面是"正在唤醒鲸娘…"，等后端也通了再由 wakeSequence() 收起来
+      // 仅作边框样式收尾；占位层已在模型挂到 PIXI 舞台后立即隐藏。
       container.style.borderStyle = "none";
 
       // 按 MODEL_FILE 判断当前是哪一套（两套随时可以用"一键变身"互切）
       applyProfile(MODEL_FILE === PROFILES.big.file ? PROFILES.big : PROFILES.small);
+      // 上次在设置面板里选的模型：刷新/重开后接着用（存 localStorage 的只是路径，不是密钥）
+      try {
+        var savedModel = localStorage.getItem("pet.model") || "";
+        var slash = savedModel.indexOf("/");
+        if (slash > 0) {
+          var savedDir = savedModel.slice(0, slash);
+          var savedFile = savedModel.slice(slash + 1);
+          if (savedFile && savedFile !== MODEL_FILE) {
+            setTimeout(function () {
+              loadModelFromSettings(savedDir, savedFile).catch(function (e) {
+                console.warn("[live2d] 恢复上次选的模型失败，继续用小鲸鱼", e);
+              });
+            }, 500);
+          }
+        }
+      } catch (e) { /* localStorage 被禁也无所谓 */ }
       loadEmotionMapping();   // 外置映射表：晚到也没事，到了会重新 applyProfile 一次
       buildActionDock();      // 动作面板按钮按当前模型生成（面板没开也先备好）
 
@@ -3905,7 +6391,7 @@
 
       if (switchBtn) switchBtn.title = "当前：" + activeProfile.label;
 
-      // 唤醒流程：模型好了还要等后端，然后睁眼 + 开心表情 + 打招呼 + 自动回 Idle
+      // 模型就绪后立即睁眼并打招呼；后端状态由独立轮询处理。
       wakeSequence();
 
       // 加载期间攒下的情绪，现在补播
@@ -3926,7 +6412,167 @@
   installDragBridge();   // 接 preload 的拖拽开关：拖起来哭，松手擦眼泪（浏览器里无副作用）
   installDragPill();
   installWheelGuards();  // 面板里滚轮不外泄，别把模型缩放了
-  boot();
+
+  /* ============================================================
+     新增：全屏动态放大与左上角拖拽手柄
+     ============================================================ */
+
+  // 1) 滚轮缩放时检测模型是否超出当前窗口，超出则通知主进程扩大窗口
+  var lastWheelNotify = 0;
+  var WHEEL_NOTIFY_THROTTLE_MS = 100;  // 节流，避免频繁 IPC
+
+  // 在现有的 wheel 监听器后追加逻辑（通过重新定义 inZoomZone 后的处理来实现）
+  // 这里直接监听 model 的 scale 变化，或在 applyScale 后检测
+  var originalApplyScale = applyScale;
+  applyScale = function (target) {
+    try {
+      originalApplyScale(target);
+      // 缩放应用后，检测是否需要扩大窗口
+      if (model && window.petDesktop) {
+        var d = window.petDesktop();
+        if (d && typeof d.setContentSize === "function") {
+          var now = Date.now();
+          if (now - lastWheelNotify > WHEEL_NOTIFY_THROTTLE_MS) {
+            lastWheelNotify = now;
+            var b = model.getBounds();
+            if (b && isFinitePositive(b.width) && isFinitePositive(b.height) && isFinitePositive(STAGE_MULT)) {
+              var needW = Math.ceil(b.width / STAGE_MULT + EDGE_MARGIN * 2);
+              var needH = Math.ceil(b.height / STAGE_MULT + EDGE_MARGIN * 2);
+              var cw = container.clientWidth;
+              var ch = container.clientHeight;
+              // 只有当模型需要的尺寸超过当前容器尺寸时，才通知主进程扩大窗口
+              if (needW > cw + 2 || needH > ch + 2) {
+                d.setContentSize({ width: needW, height: needH });
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.error('[zoom] applyScale 包装器异常:', e);
+      try { originalApplyScale(target); } catch (_) {}
+    }
+  };
+
+  // 2) 左上角图标拖拽逻辑（即使窗口被锁定全屏也能拖动）
+  var iconDock = document.getElementById('pet-icon-dock');
+  var iconDragActive = false;
+  var iconDragOffset = { x: 0, y: 0 };
+
+  function initIconDrag() {
+    if (!iconDock) return;
+    // 为图标组添加 mousedown 监听
+    iconDock.addEventListener('mousedown', function (e) {
+      // 只响应左键，且目标是图标按钮本身
+      if (e.button !== 0) return;
+      var target = e.target.closest('button');
+      if (!target || !iconDock.contains(target)) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      iconDragActive = true;
+      var rect = iconDock.getBoundingClientRect();
+      iconDragOffset.x = e.clientX - rect.left;
+      iconDragOffset.y = e.clientY - rect.top;
+
+      // 通知主进程开始拖拽（传屏幕坐标）
+      if (window.petDesktop) {
+        var d = window.petDesktop();
+        if (d && typeof d.dragFromIconStart === 'function') {
+          d.dragFromIconStart({ screenX: e.screenX, screenY: e.screenY });
+        }
+      }
+    }, { passive: false });
+
+    // 全局 mousemove
+    document.addEventListener('mousemove', function (e) {
+      if (!iconDragActive) return;
+      if (window.petDesktop) {
+        var d = window.petDesktop();
+        if (d && typeof d.dragFromIconMove === 'function') {
+          d.dragFromIconMove({ screenX: e.screenX, screenY: e.screenY });
+        }
+      }
+    }, { passive: true });
+
+    // 全局 mouseup
+    document.addEventListener('mouseup', function () {
+      if (!iconDragActive) return;
+      iconDragActive = false;
+      if (window.petDesktop) {
+        var d = window.petDesktop();
+        if (d && typeof d.dragFromIconEnd === 'function') {
+          d.dragFromIconEnd();
+        }
+      }
+    }, { passive: true });
+  }
+
+  // 3) 聊天面板悬浮/侧边栏模式：全屏时固定右下角，可收起
+  function initChatFloat() {
+    var chatPanel = document.getElementById('chat-panel');
+    var chatFab = document.getElementById('chat-fab');
+    var chatClose = document.getElementById('chat-close');
+    if (!chatPanel || !chatFab) return;
+
+    // 全屏模式下的额外行为：点击 fab 切换显隐
+    chatFab.addEventListener('click', function () {
+      var isHidden = chatPanel.classList.toggle('is-hidden');
+      chatFab.setAttribute('aria-hidden', isHidden ? 'false' : 'true');
+      chatPanel.setAttribute('aria-hidden', isHidden ? 'true' : 'false');
+      try { localStorage.setItem('pet.chatVisible', isHidden ? '0' : '1'); } catch (_) {}
+    });
+
+    // 关闭按钮收起聊天
+    if (chatClose) {
+      chatClose.addEventListener('click', function () {
+        chatPanel.classList.add('is-hidden');
+        chatFab.classList.add('is-visible');
+        chatFab.setAttribute('aria-hidden', 'false');
+        chatPanel.setAttribute('aria-hidden', 'true');
+        try { localStorage.setItem('pet.chatVisible', '0'); } catch (_) {}
+      });
+    }
+  }
+
+  // 4) 监听主进程的大模式锁定状态，同步 UI
+  function initLargeModeSync() {
+    if (!window.petDesktop) return;
+    var d = window.petDesktop();
+    if (!d || typeof d.onLargeModeChange !== 'function') return;
+
+    d.onLargeModeChange(function (enabled) {
+      document.documentElement.classList.toggle('pet-full', !!enabled);
+      document.documentElement.classList.toggle('pet-zoom-large', !!enabled);
+      // 大模式时确保模型可交互（关闭穿透）
+      var container = document.getElementById('live2d-container');
+      if (container) {
+        container.style.pointerEvents = enabled ? 'auto' : 'none';
+      }
+      var hit = document.getElementById('model-hit');
+      if (hit) hit.style.display = enabled ? 'block' : 'none';
+    });
+  }
+
+  // 初始化
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () {
+      initIconDrag();
+      initChatFloat();
+      initLargeModeSync();
+    }, { once: true });
+  } else {
+    initIconDrag();
+    initChatFloat();
+    initLargeModeSync();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot, { once: true });
+  } else {
+    boot();
+  }
 })();
 </script>
 </body>

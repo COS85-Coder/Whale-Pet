@@ -19,8 +19,8 @@ state_manager.py —— 桌宠情绪状态机（第一步）
 
 注意：本文件不涉及任何网络与真实账号，测试只用临时数据库。
 """
-
 from __future__ import annotations
+
 
 import math
 import os

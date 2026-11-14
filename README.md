@@ -1,6 +1,10 @@
 # QQ Live2D Pet · 鲸娘
 
-> **<span style="color:#d0021b">⚠️ 本项目仅开源桌宠外壳框架，不包含任何受版权保护的私人 Live2D 模型及专属人设。测试请使用官方免费模型（如 haru 等）替代。</span>**
+> **Live2D 模型素材版权：**由 B站 UP主【六青】、【神宫凉子】等联合创作，遵循 **CC BY-NC-SA 4.0** 协议开源。
+> 禁止商业售卖，感谢画师太太们的用爱发电！二次分发请保留署名与协议。
+
+
+> **<span style="color:#d0021b">⚠️ 开源仓库只包含桌宠外壳框架：`static/models/` 已被 `.gitignore` 屏蔽，仓库里没有任何 Live2D 模型。内测安装包按画师授权（CC BY-NC-SA 4.0）附带模型，仅限个人使用、禁止商用。</span>**
 
 > **<span style="color:#d0021b">🔒 `static/models/` 整个目录已被 `.gitignore` 物理屏蔽（含「大鲸鲸」「小鲸鲸」两套私人模型），永远不会被提交到任何公共仓库。</span>**
 
@@ -40,7 +44,8 @@
 - [系统架构](#系统架构)
 - [目录结构](#目录结构)
 - [快速开始](#快速开始)
-- [大模型怎么配（智谱 / DeepSeek）](#大模型怎么配智谱--deepseek)
+- [大模型怎么配（智谱 / DeepSeek / 本地 Ollama）](#大模型怎么配智谱--deepseek--本地-ollama)
+- [图形化设置面板](#图形化设置面板)
 - [本地网页界面](#本地网页界面)
 - [桌面版（Electron）](#桌面版electron)
 - [配置说明（.env）](#配置说明env)
@@ -229,7 +234,7 @@ curl http://127.0.0.1:8080/healthz
 
 ---
 
-## 大模型怎么配（智谱 / DeepSeek）
+## 大模型怎么配（智谱 / DeepSeek / 本地 Ollama）
 
 只要对方提供 OpenAI 兼容的 `/chat/completions`，填 `LLM_BASE_URL` + `LLM_MODEL` 就能用。
 下面两套都验证过。
@@ -271,6 +276,74 @@ LLM_MAX_TOKENS=512
 
 DeepSeek 不认 `thinking` 字段（会被忽略，不报错），所以 `auto` 就行。
 
+### 本地 Ollama（免费、离线、不联网）
+
+装好之后**不用记模型名**：设置面板里选「本地 Ollama」，会多出一个「模型档位」下拉。
+
+| 档位 | 模型 | 大概要多少显存 | 适合谁 |
+|---|---|---|---|
+| 标准版 | `qwen2.5:7b` | 约 6GB | 普通显卡 / 核显，回得最快 |
+| 进阶版 | `qwen2.5:14b` | 约 12GB | 中高端显卡，逻辑更稳 |
+| 满血版 | `qwen2.5:32b` | 约 24GB | 4090 / 50 系这个级别 |
+| 满血版 | `llama3.1:70b` | 约 48GB | 大内存 + CPU 推理，慢但最聪明 |
+| 自定义 | 自己填 | — | 例如 `qwen2.5-coder:7b` |
+
+档位只是帮你填模型名，**不会替你下载**。选完点「🔍 一键检测本地环境」，面板会真的去敲
+`127.0.0.1:11434`（只读、2 秒超时、不走系统代理、不带任何 Key），然后分三种情况告诉你：
+
+- 没装 / 没启动 → 给一句人话 + 一个「打开 Ollama 官网下载」按钮（Electron 里用系统浏览器打开）；
+- 在跑但没这个模型 → 直接给出 `ollama pull qwen2.5:7b`，可以一键复制；
+- 在跑且模型已装 → 绿字「已经有 xxx 了，保存后就能用」，顺便列出你已装的模型。
+
+
+不想花额度、或者想把聊天内容完全留在本机，就用本地开源模型。
+接口还是 OpenAI 兼容那一套，只是地址指向本机，**不需要 API Key**。
+
+**1. 装 Ollama**
+
+- Windows / macOS：<https://ollama.com/download> 下载安装，装完 Ollama 会常驻托盘。
+- 确认它在跑：浏览器打开 <http://127.0.0.1:11434>，看到 `Ollama is running` 就对了。
+
+**2. 拉一个轻量模型**（命令行，第一次要下载几个 G）
+
+```bat
+ollama pull qwen2.5:7b        :: 中文最顺，7B 大约要 5~6G 显存/内存
+ollama pull llama3.1:8b       :: 英文更强
+ollama pull qwen2.5:3b        :: 显存只有 4G 时用这个，慢一点但能用
+```
+
+**3. 改 `.env`**（把云端那三行注释掉）
+
+```ini
+LLM_PROVIDER=ollama
+LLM_BASE_URL=http://127.0.0.1:11434/v1
+LLM_MODEL=qwen2.5:7b
+LLM_JSON_MODE=0
+LLM_TIMEOUT=120
+```
+
+> `LLM_PROVIDER=ollama` 是个快捷方式：填了它，`LLM_BASE_URL` / `LLM_MODEL` 留空就会
+> 自动用 `http://127.0.0.1:11434/v1` + `qwen2.5:7b`。**千万不要同时留着云端的
+> `LLM_BASE_URL`**，否则它会去连智谱却没有 Key——启动日志里会有黄色告警提醒你。
+
+**4. 重启服务，看启动日志**
+
+```
+INFO pet: 本地开源模型模式：qwen2.5:7b @ http://127.0.0.1:11434/v1（不需要 API Key；没起来请先启动 Ollama）
+```
+
+**几个实际经验**：
+
+| 现象 | 原因 / 怎么办 |
+|---|---|
+| 回复是「本鲸娘脑子卡壳了……本地开源模型好像没启动」 | Ollama 没开，或模型名拼错。`ollama list` 看看有没有这个模型 |
+| 第一次回复特别慢（10s+） | 模型要加载进显存，之后几条会快很多；显存不够会退回 CPU，更慢 |
+| 回复格式不对 / 不是 JSON | 本地小模型不太会守格式，程序会自动重试一次并用规则补情绪；`LLM_JSON_MODE=0` 更稳 |
+| 想换更大的模型 | 直接改 `LLM_MODEL=qwen2.5:14b`，重新 `ollama pull` 即可，代码不用动 |
+
+云端和本地可以随时切换：改 `.env` 里那几行 → 保存（15 秒内自动重载）→ 刷新页面。
+切回云端就把 `LLM_PROVIDER` 清空、填回 `LLM_API_KEY` + 云端 `LLM_BASE_URL`。
+
 配好之后重启服务，启动日志里会有一行：
 
 ```
@@ -280,6 +353,38 @@ INFO pet: 大模型运行模式：真实模型调用：glm-4-flash @ https://ope
 页面顶部也不会再出现「Mock 兜底模式」的提示条。
 
 ---
+
+## 图形化设置面板
+
+不想改 `.env`、也不想记命令？点小窝左上角的 **⚙**（Electron 桌面版同样有，藏在左上角，
+因为窗口标题栏是隐藏的），三块设置都在里面：
+
+| 模块 | 能做什么 |
+|---|---|
+| **大模型与 API** | 下拉切换 智谱 / DeepSeek / 本地 Ollama；选云端才出现 Key 输入框（密码掩码，留空 = 不修改），选本地自动填 `http://127.0.0.1:11434/v1` + `qwen2.5:7b`；右上角那个小标签实时显示「当前：云端（glm-4-flash）」或「当前：本地（qwen2.5:7b）」 |
+| **Live2D 模型** | 自动扫描 `static/models/*/` 下所有 `*.model3.json`，选完 **当场热加载**（销毁旧模型 → 载入新的 → 重新挂载），不用刷新；选择记在 localStorage（只是模型路径，不含任何密钥），下次打开还是它 |
+| **灵魂与 Prompt** | 直接读写 `PERSONA_LOAD.txt`，保存前自动备份成 `PERSONA_LOAD.txt.bak.<时间戳>`；「恢复默认设定」= 删掉这个文件（程序回落到内置默认人设），删之前同样先备份 |
+
+几个安全设计（不是顺手写的）：
+
+- **Key 不落浏览器**：面板只把 Key `POST /api/settings/llm`，后端写进本机 `.env`；
+  读取接口只返回掩码（`0a6a***m69`）和长度，任何页面脚本都拿不到明文。
+- **保存即生效**：写完 `.env` 立刻 `env_loader.load_env(reload=True)` + `llm_client.refresh_config()`，
+  下一句话就用新配置；「重启后端」只是给桌面版准备的兜底（走 IPC 杀掉再拉起 uvicorn）。
+- **防呆**：URL 必须带 `http(s)://` 且云端强制 `https`，模型名只允许字母数字和 `._:/-`，
+  Key 至少 16 位；前端不合法就红字 + 按钮变灰，后端还会再验一遍（400 带字段级错误）。
+- **不穿透、不缩放**：设置面板在 preload 的「可点区域」白名单里（`.settings-overlay`），
+  打开时整块都能点；滚轮护栏把 `.settings-overlay` 加进去了，在面板里怎么滚都不会缩放模型。
+
+接口一览（想自己写脚本调也可以）：
+
+```
+GET  /api/settings            当前配置 + 模型列表 + 人设全文
+POST /api/settings/llm        { provider, base_url, model, api_key }  → 写 .env
+POST /api/settings/persona    { text }                               → 写人设（自动备份）
+POST /api/settings/persona/reset                                     → 恢复默认（先备份）
+GET  /api/settings/models     只列模型
+```
 
 ## 本地网页界面
 
@@ -363,6 +468,30 @@ var PROC_TRACKS = {
 > 附带产物：`static/models/whale_DS/Animation/{Tap_Nod,Action_Shake,Action_LookAround,Action_Jump}.motion3.json`
 > 是同一组动作的 Cubism 标准写法（`_make_motions.py` 生成），留给以后换加载器用；
 > 当前前端走的是程序化实现。
+
+### 鼠标追踪 / 呼吸 / 头发尾巴（index.html）
+
+三件事都在同一处：pplyIdleBreath() —— 它挂在 internalModel.on("afterMotionUpdate")，
+每帧在 coreModel.update() 之前写参数，所以**我们的值总是最后一句**，
+不会被 Idle motion 抢走（这也是为什么不需要 utoUpdateCore = false 那一套手动 update：
+pixi-live2d-display 没有这个开关，它等价的东西是 utoUpdate: true + 在 motion 之后写参数）。
+
+| 效果 | 参数 | 幅度 | 说明 |
+| --- | --- | --- | --- |
+| 呼吸 | ParamBreath | 0 ~ 1，4.2s 一个来回 | 物理和肩部起伏都靠它 |
+| 头部追踪 | ParamAngleX / ParamAngleY | ±30° × **30%** | 鼠标位置归一化到 -1~1 |
+| 身体追踪 | ParamBodyAngleX / ParamBodyAngleY | ±10° × **70%** | 身体先转、头再跟，比同幅度自然 |
+| 眼球 | ParamEyeBallX/Y | ±1（满量程） | 比头更跟手，有"瞄着你"的感觉 |
+| 头发/尾巴 | FrontHair*、SideHair*、LateHair*、ShortPonytail* | ±0.1~0.2（范围 ±1） | 见下 |
+
+- **平滑**：TRACK.x += (目标 - x) * (1 - e^(-dt/0.13))，时间常数 130ms，跟帧率无关；
+  鼠标离开窗口（mouseleave / lur）目标自动归零，是"慢慢转回来"，不是瞬移。
+- **ParamAngleZ 一律不写**：那是物理的活儿，硬写会和 physics3.json 打架（表现为抽搐）。
+- **物理不用手动 evaluate**：coreModel.update() 里 Cubism 自己会跑。
+- **头发/尾巴为什么是自己动的**：这套 moc 的物理有 131 条设置、299 输入、292 输出，
+  但实测粒子不动、输出参数恒 0（它指望 VTS 面捕喂 AngleX/PositionX）。
+  与其跟物理较劲，这里按"滞后跟随 + 正弦"直接写那 40 多个头发/尾巴参数，
+  幅度很小，只是给一点惯性感。想关掉就把 pplyHairLife(core, t) 那一行注释掉。
 
 ### 调试接口
 
@@ -466,7 +595,8 @@ npm run build      # 打包成 Windows .exe（安装版 + 便携版）
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `LLM_API_KEY` | 空 | 留空 = mock 模式 |
+| `LLM_PROVIDER` | 空 | 快捷预设：`ollama`（本地）/ `zhipu` / `deepseek`；填了它，下面两项留空就用预设值 |
+| `LLM_API_KEY` | 空 | 留空 = mock 模式（`LLM_PROVIDER=ollama` 时不需要 Key） |
 | `LLM_BASE_URL` | `https://api.deepseek.com/v1` | 任何 OpenAI 兼容地址 |
 | `LLM_MODEL` | `deepseek-chat` | 模型名 |
 | `LLM_MODEL_FALLBACK` | 空 | 主模型彻底失败（常见于免费额度 429）时自动换的替补模型 |
@@ -474,6 +604,7 @@ npm run build      # 打包成 Windows .exe（安装版 + 便携版）
 | `LLM_JSON_MODE` | `1` | 是否带 `response_format={"type":"json_object"}` |
 | `LLM_MAX_TOKENS` | `512` | 输出预算上限（是上限不是花费） |
 | `LLM_THINKING` | `auto` | `disabled` = 关掉"先思考再回答"，智谱 GLM-4.5/4.6/4.7 必须设 |
+| `LLM_TEMPERATURE` | `0.75` | 语气起伏，0.7~0.8 最有情绪 |
 
 ### VTS
 
@@ -849,12 +980,13 @@ backup_models.bat E:\备份\鲸娘.7z
 
 ## 测试
 
-三个测试文件都是**自给自足**的：不需要真 QQ、不需要真模型、不需要 VTS、不需要联网。
+四个测试文件都是**自给自足**的：不需要真 QQ、不需要真模型、不需要 VTS、不需要联网。
 
 ```bash
 python test_main_flow.py    # NapCat 通道 13 项
 python test_official.py     # 官方通道 14 项
 python test_vts_fake.py     # VTS 协议 9 项
+python test_settings.py     # 设置接口 24 项（用临时 .env，不碰你的真实配置）
 ```
 
 `test_main_flow.py` 起一个假的 NapCat HTTP API + FastAPI TestClient，覆盖：
@@ -864,6 +996,10 @@ python test_vts_fake.py     # VTS 协议 9 项
 `test_official.py` 用**真实的 Ed25519** 伪造平台请求，覆盖：
 `op=13` 验证、验签通过/篡改失败、签名预言机防护、群/私聊发送格式、
 被动回复 `msg_id`、token 缓存、通道开关、跨通道幂等隔离、日志脱敏。
+
+`test_settings.py` 把 `PET_ENV_FILE` 指向临时目录，覆盖：Key 不回传明文、
+云端强制 https、Key/URL/模型名的格式校验、写 .env 时不破坏其它行、
+切到 Ollama 后状态跟着变、人设保存/自动备份/恢复默认、未知 provider 被拒。
 
 `test_vts_fake.py` 手写了一个 WebSocket 假服务端（握手 + 帧解析），
 覆盖鉴权、热键列表、触发热键、缺热键降级、断线重连、VTS 未开着也能优雅退出。
