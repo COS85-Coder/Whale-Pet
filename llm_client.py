@@ -23,8 +23,9 @@ llm_client.py —— 第二步：大模型调用封装
   LLM_THINKING    disabled = 关掉"先思考再回答"（智谱 GLM-4.5/4.6/4.7 必须关，
                   否则思考过程吃光预算、正文返回空字符串）；默认 auto 不干预
 """
-
 from __future__ import annotations
+
+import sys
 
 import json
 import logging
@@ -43,7 +44,15 @@ from state_manager import get_state
 log = logging.getLogger("pet.llm")
 
 # 项目根目录：.env 永远按"脚本所在目录"找，不依赖启动时的工作目录
-BASE_DIR = Path(__file__).resolve().parent
+_APP_DIR = Path(
+    (os.environ.get("PET_ROOT") or "").strip()
+    or os.path.dirname(os.path.abspath(
+        sys.executable if getattr(sys, "frozen", False) else __file__
+    ))
+)
+# 冻结成 exe（PyInstaller）后，__file__ 指向临时解包目录，配置和网页都在 exe 旁边，
+# 所以统一按"exe 所在目录"找文件；直接跑 .py 时就是本文件所在目录。
+BASE_DIR = _APP_DIR
 
 
 def load_env() -> None:
@@ -62,16 +71,24 @@ def refresh_config() -> None:
     模块级常量在 import 时就固定了，如果入口是"先 import 后 load_dotenv"的顺序，
     就会永远读到空 Key、永远进 mock。启动时调一次这个函数即可避免。
     """
-    global API_KEY, BASE_URL, MODEL, TIMEOUT, JSON_MODE, MAX_TOKENS, THINKING, FALLBACK_MODEL, TEMPERATURE
+    global API_KEY, BASE_URL, MODEL, TIMEOUT, JSON_MODE, MAX_TOKENS, THINKING, FALLBACK_MODEL, TEMPERATURE, PROVIDER
     load_env()
     API_KEY = os.environ.get("LLM_API_KEY", "").strip()
+    # provider 快捷方式：ollama / zhipu / deepseek；留空 = 老行为（按 BASE_URL 走）
+    PROVIDER = (os.environ.get("LLM_PROVIDER", "").strip() or "").lower()
+    preset = PROVIDER_PRESETS.get(PROVIDER, {})
     # .env 里写了 LLM_MODEL= （空值）时也要回落到默认值，否则请求会带空 model
-    BASE_URL = (os.environ.get("LLM_BASE_URL", "").strip() or "https://api.deepseek.com/v1").rstrip("/")
-    MODEL = os.environ.get("LLM_MODEL", "").strip() or "deepseek-chat"
+    BASE_URL = (
+        os.environ.get("LLM_BASE_URL", "").strip()
+        or preset.get("base_url", "")
+        or "https://api.deepseek.com/v1"
+    ).rstrip("/")
+    MODEL = os.environ.get("LLM_MODEL", "").strip() or preset.get("model", "") or "deepseek-chat"
     try:
         TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "30"))
     except ValueError:
         TIMEOUT = 30.0
+    # 是否让服务端强制 JSON：本地模型的 response_format 支持因版本而异，默认关
     JSON_MODE = os.environ.get("LLM_JSON_MODE", "0") == "1"
     try:
         # 这是"最多给多少"，不是"一定花多少"：够用就行，留余量给会思考的模型
@@ -102,12 +119,29 @@ def env_file_state() -> dict[str, Any]:
     }
 
 
+def _is_local_host(url: str) -> bool:
+    return any(h in url for h in ("127.0.0.1", "localhost", "::1", "0.0.0.0"))
+
+
+# 本地地址必须绕开系统代理：Windows 上配了代理后，urllib 会把 127.0.0.1 也发给代理，
+# 表现就是"Ollama 明明开着却连不上"，或者每次失败都要等代理超时。
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def is_local_provider() -> bool:
+    """当前是不是跑在本机（不需要 Key）。"""
+    return PROVIDER in LOCAL_PROVIDERS
+
+
 def is_real_mode() -> bool:
-    return bool(API_KEY)
+    """本地模型不需要 Key 也算"真实模式"。"""
+    return bool(API_KEY) or is_local_provider()
 
 
 def describe() -> str:
     """一句人话，直接打日志用：当前到底调真实模型还是走 mock。"""
+    if is_local_provider():
+        return "本地开源模型：%s @ %s（Ollama / OpenAI 兼容接口）" % (MODEL, BASE_URL)
     if API_KEY:
         return "真实模型调用：%s @ %s" % (MODEL, BASE_URL)
     state = env_file_state()
@@ -126,7 +160,9 @@ def diagnose() -> dict[str, Any]:
         "cwd": str(Path.cwd()),
         "env_file": str(env_path),
         "env_file_exists": env_path.exists(),
-        "llm_mode": "real" if API_KEY else "mock",
+        "llm_provider": PROVIDER or "openai-compatible",
+        "llm_local": is_local_provider(),
+        "llm_mode": "real" if is_real_mode() else "mock",
         "llm_model": MODEL,
         "llm_fallback": FALLBACK_MODEL or None,
         "llm_base_url": BASE_URL,
@@ -136,7 +172,9 @@ def diagnose() -> dict[str, Any]:
         "llm_key_len": len(API_KEY),
         "llm_key_source": env_loader.source_of("LLM_API_KEY") if API_KEY else None,
     }
-    if API_KEY:
+    if is_local_provider():
+        info["llm_hint"] = "本地模型模式（%s），不需要 API Key；没起来就启动 Ollama" % (PROVIDER or "local")
+    elif API_KEY:
         info["llm_hint"] = "已读到 Key（%d 位，来自 %s）" % (len(API_KEY), info["llm_key_source"])
     elif not env_path.exists():
         info["llm_hint"] = "没找到配置文件 %s" % env_path
@@ -148,17 +186,48 @@ def diagnose() -> dict[str, Any]:
 def log_startup_mode() -> None:
     """启动时打一行明确的体检结果——"Key 到底读到没有"必须一眼可见。"""
     info = diagnose()
-    if info["llm_mode"] == "real":
+    if info.get("llm_local"):
+        log.info("本地开源模型模式：%s @ %s（不需要 API Key；没起来请先启动 Ollama）",
+                 info["llm_model"], info["llm_base_url"])
+        # 常见坑：设了 LLM_PROVIDER=ollama，但 .env 里还留着云端的 LLM_BASE_URL
+        if not any(h in info["llm_base_url"] for h in ("127.0.0.1", "localhost", "::1")):
+            log.warning("注意：LLM_PROVIDER=%s 但 LLM_BASE_URL 指向 %s（不是本机）。"
+                        "请把 .env 里的 LLM_BASE_URL 注释掉，或改成 http://127.0.0.1:11434/v1",
+                        PROVIDER, info["llm_base_url"])
+    elif info["llm_mode"] == "real":
         log.info("API Key 已加载，长度 %d（来源：%s）→ 真实模型 %s @ %s",
                  info["llm_key_len"], info["llm_key_source"], info["llm_model"], info["llm_base_url"])
     else:
         log.warning("警告：未找到 API Key —— %s；当前为 Mock 兜底模式，回复是固定台词。", info["llm_hint"])
 
 
+# 各家接口都是 OpenAI 兼容格式，差别只在 base_url / 默认模型 / 要不要 Key。
+# LLM_PROVIDER 只是个"快捷方式"：设了它就自动填默认 base_url 和模型名，
+# 明细仍然可以用 LLM_BASE_URL / LLM_MODEL 覆盖。
+PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    "ollama": {
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "qwen2.5:7b",
+    },
+    "zhipu": {
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "model": "glm-4-flash",
+    },
+    "deepseek": {
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+    },
+}
+# 这些 provider 跑在本机，不需要 API Key
+LOCAL_PROVIDERS = ("ollama",)
+
 # 初始值：import 时先读一次，随后由入口调用 refresh_config() 校正
+PROVIDER = os.environ.get("LLM_PROVIDER", "").strip().lower()
+_PRESET0 = PROVIDER_PRESETS.get(PROVIDER, {})
 API_KEY = os.environ.get("LLM_API_KEY", "").strip()
-BASE_URL = (os.environ.get("LLM_BASE_URL", "").strip() or "https://api.deepseek.com/v1").rstrip("/")
-MODEL = os.environ.get("LLM_MODEL", "").strip() or "deepseek-chat"
+BASE_URL = (os.environ.get("LLM_BASE_URL", "").strip() or _PRESET0.get("base_url", "")
+            or "https://api.deepseek.com/v1").rstrip("/")
+MODEL = os.environ.get("LLM_MODEL", "").strip() or _PRESET0.get("model", "") or "deepseek-chat"
 TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "30"))
 JSON_MODE = os.environ.get("LLM_JSON_MODE", "0") == "1"
 MAX_TOKENS = int(os.environ.get("LLM_MAX_TOKENS", "512") or 512)
@@ -172,6 +241,14 @@ TEMPERATURE = min(1.0, max(0.0, TEMPERATURE))
 
 # 网络挂了 / 解析彻底失败时的兜底。宁可回一句含糊的话，也不能沉默。
 FALLBACK_REPLY = "……信号有点差，等我一下下。"
+
+
+# 既没有云端 Key、也没有本地模型时（小白最容易踩的坑）：
+# 不装傻、不假装"信号差"，直接告诉她去哪儿配。
+NO_BRAIN_REPLY = "本鲸娘现在连不上网，也找不到本地大脑，请主人去设置面板给我配个 API Key 吧！"
+
+# 本地模型没起来时的兜底（Ollama 没开、模型没 pull 都会走到这里）
+LOCAL_FALLBACK_REPLY = "本鲸娘脑子卡壳了……本地开源模型好像没启动，主人检查一下 Ollama 开着没？"
 
 # mock 模式只提醒一次
 _mock_warned = False
@@ -206,21 +283,24 @@ def chat_completion(
     }
     if JSON_MODE:
         payload["response_format"] = {"type": "json_object"}
-    if THINKING == "disabled":
+    if THINKING == "disabled" and not is_local_provider():
         # 智谱 / 部分国产推理模型认这个字段；其它厂商会忽略未知字段
         payload["thinking"] = {"type": "disabled"}
+
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    if API_KEY and not is_local_provider():
+        # 本地 Ollama 不校验 Key，也不该让云端 Key 白跑一趟本地服务；有 Key 才带
+        headers["Authorization"] = f"Bearer {API_KEY}"
 
     request = urllib.request.Request(
         f"{BASE_URL}/chat/completions",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "Authorization": f"Bearer {API_KEY}",
-        },
+        headers=headers,
         method="POST",
     )
+    open_fn = _LOCAL_OPENER.open if _is_local_host(BASE_URL) else urllib.request.urlopen
     try:
-        with urllib.request.urlopen(request, timeout=timeout or TIMEOUT) as response:
+        with open_fn(request, timeout=timeout or TIMEOUT) as response:
             body = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         # 把服务端的错误体带出来：429/400 的原因（额度、模型名、参数）都写在这里
@@ -243,7 +323,13 @@ _TRANSIENT_HINTS = ("HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
 
 
 def _call_with_retry(messages: list[dict[str, str]], attempts: int = 3) -> str:
-    """调模型；碰上限流/超时/网关抖动就退避重试，其余错误立刻抛出。"""
+    """调模型；碰上限流/超时/网关抖动就退避重试，其余错误立刻抛出。
+
+    本地模型例外：Ollama 没开时连都连不上，重试三次只会让主人多等两秒半，
+    所以直接一次定生死。
+    """
+    if is_local_provider():
+        attempts = 1
     last_error: Exception | None = None
     for index in range(attempts):
         try:
@@ -320,14 +406,22 @@ def reply_to_message(
             messages.append({"role": turn["role"], "content": str(turn["content"])[:500]})
     messages.append({"role": "user", "content": user_text[:1000]})
 
-    if not API_KEY:
+    if not is_real_mode():
         global _mock_warned
         if not _mock_warned:                       # 只提醒一次，别刷屏
             _mock_warned = True
             log.warning("回复走 Mock 兜底：%s", describe())
-        result = _mock_reply(user_text, state)
-        result["state"] = state
-        return result
+        # 没有 Key、也没有本地 Ollama：给一句能照做的引导，别让她"嗯嗯啊啊"
+        return {
+            "reply": NO_BRAIN_REPLY,
+            "emotion": "sad",
+            "action": "none",
+            "ok": False,
+            "mock": True,
+            "error": "no_brain",
+            "emotion_source": "no_brain",
+            "state": state if isinstance(state, dict) else {},
+        }
 
     for attempt in (1, 2):
         try:
@@ -366,10 +460,19 @@ def reply_to_message(
                 "state": state,
             }
         except Exception as exc:                       # noqa: BLE001 网络/解析一律兜底
+            # 本地模型：连不上就是 Ollama 没开，重试只会让主人多等两秒
+            if attempt == 1 and is_local_provider():
+                attempt = 2
             if attempt == 2:
                 label, source = map_emotion(state)
+                if is_local_provider():
+                    # 本地模型：多半是 Ollama 没开 / 模型没 pull
+                    reply_text = LOCAL_FALLBACK_REPLY
+                    log.warning("本地模型调用失败（%s）：%s", MODEL, str(exc)[:160])
+                else:
+                    reply_text = FALLBACK_REPLY
                 return {
-                    "reply": FALLBACK_REPLY,
+                    "reply": reply_text,
                     "emotion": label,
                     "action": "tilt_head",
                     "ok": False,

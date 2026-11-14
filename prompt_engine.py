@@ -15,8 +15,8 @@ prompt_engine.py —— 第二步：动态 Prompt + 情绪解析
   · 解析必须容错：小模型/不同供应商不保证只吐 JSON，正则和括号配平都要有，
     否则整条 QQ 消息会丢。
 """
-
 from __future__ import annotations
+
 
 import ast
 import json

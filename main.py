@@ -40,15 +40,26 @@ NapCat 侧：上报地址 http://127.0.0.1:8080/napcat
 
 环境变量见 .env.example，代码里没有任何硬编码的密钥 / QQ 号 / 端口。
 """
-
 from __future__ import annotations
+
+
+import sys
+import os
 
 from pathlib import Path
 
 # 必须在 import llm_client 之前：它在 import 时就读 LLM_API_KEY。
 # 读 .env 的逻辑统一在 env_loader（环境变量为空也会被 .env 覆盖，
 # 不然系统里残留一个空 LLM_API_KEY 就会一直 Mock）。
-BASE_DIR = Path(__file__).resolve().parent
+_APP_DIR = Path(
+    (os.environ.get("PET_ROOT") or "").strip()
+    or os.path.dirname(os.path.abspath(
+        sys.executable if getattr(sys, "frozen", False) else __file__
+    ))
+)
+# 冻结成 exe（PyInstaller）后，__file__ 指向临时解包目录，配置和网页都在 exe 旁边，
+# 所以统一按"exe 所在目录"找文件；直接跑 .py 时就是本文件所在目录。
+BASE_DIR = _APP_DIR
 
 from env_loader import load_env  # noqa: E402
 
@@ -79,6 +90,7 @@ from privacy import install_log_sanitizer, safe_text, sanitize_log
 from vts_controller import VTSController, VTSError, VTSUnavailable, VTSTimeout
 from frontend_routes import router as frontend_router
 from api_bridge import router as api_router
+from settings_api import router as settings_router
 
 log = logging.getLogger("pet")
 
@@ -403,6 +415,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     app = FastAPI(title="QQ Live2D Pet", version="2.0.0", lifespan=lifespan)
     app.include_router(frontend_router)
     app.include_router(api_router)
+    app.include_router(settings_router)
 
     # ---------------- 发消息：按通道分发 ----------------
     async def deliver(ev: Inbound, text: str) -> str | None:
@@ -593,8 +606,37 @@ def create_app(config: Config | None = None) -> FastAPI:
 app = create_app()
 
 
+def _cli_overrides(argv):
+    """支持 --host / --port / --host=1.2.3.4 三种写法（Electron 会传这两个参数）。"""
+    host, port = cfg.host, cfg.port
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--host" and i + 1 < len(argv):
+            host = argv[i + 1]
+            i += 2
+            continue
+        if a == "--port" and i + 1 < len(argv):
+            try:
+                port = int(argv[i + 1])
+            except ValueError:
+                pass
+            i += 2
+            continue
+        if a.startswith("--host="):
+            host = a.split("=", 1)[1]
+        elif a.startswith("--port="):
+            try:
+                port = int(a.split("=", 1)[1])
+            except ValueError:
+                pass
+        i += 1
+    return host, port
+
+
 if __name__ == "__main__":
     import uvicorn
 
     install_log_sanitizer()
-    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")
+    _host, _port = _cli_overrides(sys.argv[1:])
+    uvicorn.run(app, host=_host, port=_port, log_level="info")

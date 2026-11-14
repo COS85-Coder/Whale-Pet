@@ -16,7 +16,7 @@ if (process.env.ELECTRON_RUN_AS_NODE) {
   process.exit(1);
 }
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, shell } = require('electron');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
@@ -37,9 +37,24 @@ const BASE_URL = `http://${HOST}:${PORT}`;
 
 // 后端工程根目录（里面有 main.py）。打包后默认取 exe 同级的上一级；
 // 想手动指：set PET_ROOT=D:\deepseek-harness\qq-live2d-pet
-const PROJECT_ROOT =
-  process.env.PET_ROOT ||
-  (app.isPackaged ? path.join(path.dirname(process.execPath)) : path.join(__dirname, '..'));
+const PROJECT_ROOT = (() => {
+  const env = (process.env.PET_ROOT || '').trim();
+  // 打包后**默认不认** PET_ROOT：开发机常把它设成工程目录，而工程目录里有
+  // 私人人设（PERSONA_LOAD.txt）、.env 密钥、聊天库——打包版要是照着它跑，
+  // 等于把开发者的私人档案带进"内测版"。真需要指，显式设 PET_ALLOW_ROOT=1。
+  const allowEnv = !app.isPackaged || (process.env.PET_ALLOW_ROOT || '') === '1';
+  if (env && allowEnv) return env;
+  if (env && !allowEnv) {
+    console.warn('[backend] 忽略 PET_ROOT（打包版默认不认，防止误用开发机目录）：', env);
+  }
+  if (!app.isPackaged) return path.join(__dirname, '..');
+  // 打包后：网页/配置随包放在 resources/app（见 package.json 的 extraResources）
+  const bundled = path.join(process.resourcesPath, 'app');
+  try {
+    if (require('node:fs').existsSync(path.join(bundled, 'index.html'))) return bundled;
+  } catch { /* ignore */ }
+  return path.dirname(process.execPath);
+})();
 
 const WINDOW_WIDTH = 460;
 const WINDOW_HEIGHT = 800;
@@ -75,6 +90,64 @@ async function waitForBackend(timeoutMs = 30000) {
     await sleep(500);
   }
   return false;
+}
+
+/**
+ * 随包附带的后端 exe（PyInstaller 打出来的 pet-backend.exe）。
+ * 有它就不用装 Python —— 这是发给朋友时的默认路径。
+ * 查找顺序：PET_BACKEND_EXE 环境变量 → 打包内 resources/backend → 开发时的 dist_backend。
+ */
+function bundledBackendExe() {
+  const env = (process.env.PET_BACKEND_EXE || '').trim();
+  const candidates = [];
+  if (env) candidates.push(env);
+  if (app.isPackaged) {
+    candidates.push(path.join(process.resourcesPath, 'backend', 'pet-backend.exe'));
+  } else {
+    candidates.push(path.join(__dirname, '..', 'dist_backend', 'pet-backend.exe'));
+  }
+  for (const p of candidates) {
+    try {
+      if (p && require('node:fs').existsSync(p)) return p;
+    } catch { /* ignore */ }
+  }
+  return '';
+}
+
+/** 直接跑随包后端 exe：参数里带 host/port，cwd 指向工程目录（它按 exe 旁边找 index.html）。 */
+function spawnBundledBackend(exe) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(exe, ['--host', HOST, '--port', String(PORT)], {
+        cwd: PROJECT_ROOT,
+        windowsHide: true,
+        stdio: 'ignore',
+        // 后端 exe 在 resources/backend，网页和模型在 resources/app，
+        // 用 PET_ROOT 告诉它去哪儿读 index.html / static / .env
+        env: { ...process.env, PET_ROOT: PROJECT_ROOT, PET_HOST: HOST, PET_PORT: String(PORT) },
+      });
+    } catch (err) {
+      resolve({ ok: false, error: String(err) });
+      return;
+    }
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, error: String(err) });
+    };
+    child.on('error', fail);
+    child.on('exit', (code) => {
+      if (code !== 0 && code !== null) fail(`内置后端退出，code=${code}`);
+    });
+    setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      backendChild = child;
+      resolve({ ok: true, child });
+    }, 1200);
+  });
 }
 
 /** 找可用的 python：优先 PET_PYTHON，其次 python / py / python3。 */
@@ -135,6 +208,26 @@ async function ensureBackend() {
     return { ok: true, spawned: false };
   }
   console.log('[backend] 没探到，尝试启动…  工程目录：', PROJECT_ROOT);
+
+  // ① 随包后端 exe（不需要 Python）
+  const bundled = bundledBackendExe();
+  if (bundled) {
+    console.log('[backend] 使用内置后端：', bundled);
+    const res = await spawnBundledBackend(bundled);
+    if (res.ok) {
+      if (await waitForBackend(40000)) {
+        console.log('[backend] 内置后端就绪');
+        return { ok: true, spawned: true };
+      }
+      console.log('[backend] 内置后端起来了但 /healthz 不通，改用 Python 再试');
+      try { res.child.kill(); } catch { /* ignore */ }
+      backendChild = null;
+    } else {
+      console.log('[backend] 内置后端启动失败：', res.error);
+    }
+  }
+
+  // ② 退化：系统 Python + uvicorn（开发机 / 没有内置 exe 时）
   for (const exe of pythonCandidates()) {
     const res = await spawnBackendWith(exe);
     if (!res.ok) {
@@ -319,37 +412,36 @@ function createTray() {
   tray.setToolTip('鲸娘桌宠（右键菜单）');
   const menu = Menu.buildFromTemplate([
     {
-      label: '显示 / 隐藏',
+      label: '⚙ 打开设置面板',
+      click: () => {
+        if (!win) return;
+        if (!win.isVisible()) win.show();
+        setPassthrough(false);
+        win.webContents.send('settings:open');
+      },
+    },
+    {
+      label: '🍚 喂饭',
+      click: () => {
+        if (!win) return;
+        if (!win.isVisible()) win.show();
+        setPassthrough(false);
+        win.webContents.send('pet:feed');
+      },
+    },
+    {
+      label: '👻 隐藏 / 显示桌宠',
       click: () => {
         if (!win) return;
         win.isVisible() ? win.hide() : win.show();
       },
     },
     {
-      label: '鼠标穿透：关（可点聊天框）',
-      click: () => setPassthrough(false),
-    },
-    {
-      label: '鼠标穿透：开（点哪都穿透）',
-      click: () => setPassthrough(true),
+      label: '🖱️ 切换鼠标穿透状态',
+      click: () => togglePassthrough(),
     },
     { type: 'separator' },
-    {
-      label: '重启后端',
-      click: async () => {
-        console.log('[backend] 后端正在重启…');
-        await restartBackend();
-      },
-    },
-    {
-      label: '重新加载页面（Ctrl+Alt+R）',
-      click: () => {
-        if (win) win.reload();
-      },
-    },
-    { label: '开发者工具', role: 'toggleDevTools' },
-    { type: 'separator' },
-    { label: '退出', click: () => quitApp() },
+    { label: '❌ 退出程序', click: () => quitApp() },
   ]);
   tray.setContextMenu(menu);
   tray.on('double-click', () => win && (win.isVisible() ? win.hide() : win.show()));
@@ -378,6 +470,39 @@ ipcMain.on('win:ignore', (_evt, ignore) => {
   win.setIgnoreMouseEvents(!!ignore, { forward: true });
 });
 
+// 页面说"我现在有面板开着，别让穿透探针插手"：true = 锁死可点
+ipcMain.on('win:ui-lock', (_evt, on) => {
+  uiLock = !!on;
+  if (!win || win.isDestroyed()) return;
+  if (uiLock) {
+    try { win.setIgnoreMouseEvents(false, { forward: true }); } catch { /* ignore */ }
+  }
+});
+
+// 手动逃生开关（右键菜单 / 托盘）
+//   自动档：光标指着 UI 才可点，其余时候穿透
+//   锁定档：整窗不穿透，怎么点都有反应（自动逻辑卡死时的救命档）
+let manualPassthrough = false;
+// 页面侧 UI 锁（右键菜单/设置面板开着）：40ms 光标探针不许把窗口打回穿透，
+// 否则菜单刚弹出来、光标稍微偏一点就被判"离开窗口"→ setIgnoreMouseEvents(true)
+// → 菜单项点一下直接漏到桌面。
+let uiLock = false;
+
+function togglePassthrough() {
+  manualPassthrough = !manualPassthrough;
+  if (win && !win.isDestroyed()) {
+    if (manualPassthrough) {
+      draggingWin = false;                       // 清掉可能残留的拖拽态
+      try { win.setIgnoreMouseEvents(false); } catch { /* ignore */ }
+    }
+    win.webContents.send('win:passthrough-state', manualPassthrough);
+    win.webContents.send('passthrough:state', false);
+  }
+  console.log('[passthrough] 手动切换 ->', manualPassthrough ? "锁定可点" : "自动");
+}
+
+ipcMain.on('win:toggle-passthrough', () => togglePassthrough());
+
 // --------------------------------------------------------------------------- //
 // 光标轮询：穿透死锁的解药
 //   Windows 上窗口一旦 WS_EX_TRANSPARENT，系统就不再派发 mousemove，
@@ -401,7 +526,12 @@ function startCursorProbe() {
     if (!inside) {
       if (cursorInside) {                      // 刚离开窗口：立刻恢复穿透
         cursorInside = false;
-        if (!draggingWin) win.setIgnoreMouseEvents(true, { forward: true });
+        if (!draggingWin && !uiLock) {
+          win.setIgnoreMouseEvents(true, { forward: true });
+          // 回声给页面：否则页面里的 ignoring 还停在 false，
+          // 用户下一次点"切换穿透"会被"状态没变"短路，要连点两下才生效
+          try { win.webContents.send('passthrough:state', true); } catch { /* ignore */ }
+        }
       }
       return;
     }
@@ -468,6 +598,24 @@ ipcMain.on('win:always-on-top', (_evt, on) => {
 
 // 一键变身时页面请求换窗口高度（大鲸鱼更占地方）。
 // 只改高度、不动宽度，窗口贴着屏幕底边往上长，这样桌宠看着还站在原位。
+// 面板里的"打开官网下载"之类：只放行 http(s)，剩下的交给系统默认浏览器
+ipcMain.on('shell:open-external', (_evt, url) => {
+  const text = String(url || '');
+  if (/^https?:\/\//i.test(text) && text.length < 2048) {
+    shell.openExternal(text).catch(() => {});
+  }
+});
+
+ipcMain.on('win:toggle-visible', () => {
+  if (!win) return;
+  win.isVisible() ? win.hide() : win.show();
+});
+
+ipcMain.on('backend:restart', async () => {
+  const res = await restartBackend();
+  if (win) win.webContents.send('backend:restarted', !!res.ok);
+});
+
 ipcMain.on('win:set-height', (_evt, want) => {
   if (!win) return;
   const { workArea } = screen.getPrimaryDisplay();

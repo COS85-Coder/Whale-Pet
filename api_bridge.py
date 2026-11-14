@@ -17,8 +17,9 @@
   POST /api/chat   {"text": "..."}   -> {"reply": "...", "emotion": "...", ...}
   POST /api/feed   body 可为空       -> {"status": "ok", "reply": "啊呜！谢谢主人！"}
 """
-
 from __future__ import annotations
+
+import sys
 
 import logging
 import os
@@ -29,7 +30,15 @@ from typing import Any
 # 与 main.py 同一约定：必须在 import llm_client 之前读 .env，
 # 因为 llm_client 在 import 时就先定了一份配置（随后还会 refresh_config 校正）。
 # 读取逻辑统一在 env_loader，不依赖启动时的工作目录。
-BASE_DIR = Path(__file__).resolve().parent
+_APP_DIR = Path(
+    (os.environ.get("PET_ROOT") or "").strip()
+    or os.path.dirname(os.path.abspath(
+        sys.executable if getattr(sys, "frozen", False) else __file__
+    ))
+)
+# 冻结成 exe（PyInstaller）后，__file__ 指向临时解包目录，配置和网页都在 exe 旁边，
+# 所以统一按"exe 所在目录"找文件；直接跑 .py 时就是本文件所在目录。
+BASE_DIR = _APP_DIR
 
 from env_loader import load_env  # noqa: E402
 
@@ -129,12 +138,16 @@ async def status(request: Request) -> dict[str, Any]:
 
     return {
         "llm_mode": info["llm_mode"],
+        "llm_provider": info.get("llm_provider"),
+        "llm_local": info.get("llm_local", False),
         "llm_model": info["llm_model"] if info["llm_mode"] == "real" else None,
         "llm_fallback": info["llm_fallback"] if info["llm_mode"] == "real" else None,
         "llm_base_url": info["llm_base_url"] if info["llm_mode"] == "real" else None,
         "llm_key": ("已配置（%d 位）" % info["llm_key_len"]) if info["llm_key_len"] else "未配置",
         "llm_key_len": info["llm_key_len"],
         "llm_key_source": info["llm_key_source"],
+        # 首启引导用：本地模型不需要 Key；云端必须真有 Key 才算"配好了"。
+        "llm_configured": bool(info.get("llm_local")) or bool(info["llm_key_len"]),
         "llm_hint": info["llm_hint"],
         "env_file": info["env_file"],
         "env_file_exists": info["env_file_exists"],
@@ -194,10 +207,14 @@ async def chat(payload: ChatIn, request: Request, background: BackgroundTasks) -
         )
     except Exception as exc:                              # noqa: BLE001  模型层号称不抛，再兜一层
         log.exception("模型调用异常，改用兜底文字：%s", exc)
-        result = {"reply": llm_client.FALLBACK_REPLY, "emotion": "sad",
+        fallback_text = (llm_client.LOCAL_FALLBACK_REPLY
+                         if llm_client.is_local_provider() else llm_client.FALLBACK_REPLY)
+        result = {"reply": fallback_text, "emotion": "sad",
                   "action": "tilt_head", "ok": False, "mock": False}
 
-    reply = str(result.get("reply") or llm_client.FALLBACK_REPLY).strip()
+    default_reply = (llm_client.LOCAL_FALLBACK_REPLY
+                     if llm_client.is_local_provider() else llm_client.FALLBACK_REPLY)
+    reply = str(result.get("reply") or default_reply).strip()
     emotion = result.get("emotion")
     action = result.get("action")
 

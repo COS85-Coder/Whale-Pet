@@ -13,8 +13,9 @@
 
 同时记录每个值是从哪个文件补进来的，方便启动日志说清楚"Key 从哪来的"。
 """
-
 from __future__ import annotations
+
+import sys
 
 import os
 from pathlib import Path
@@ -22,7 +23,15 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 # 项目根目录：按本文件位置定位，跟启动时的工作目录无关
-BASE_DIR = Path(__file__).resolve().parent
+_APP_DIR = Path(
+    (os.environ.get("PET_ROOT") or "").strip()
+    or os.path.dirname(os.path.abspath(
+        sys.executable if getattr(sys, "frozen", False) else __file__
+    ))
+)
+# 冻结成 exe（PyInstaller）后，__file__ 指向临时解包目录，配置和网页都在 exe 旁边，
+# 所以统一按"exe 所在目录"找文件；直接跑 .py 时就是本文件所在目录。
+BASE_DIR = _APP_DIR
 
 # key -> 实际补入的来源文件（用于诊断日志，不含值本身）
 FILLED_FROM: dict[str, str] = {}

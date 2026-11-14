@@ -45,6 +45,50 @@
     },
     "portable": {
       "artifactName": "${productName}-${version}-便携版.${ext}"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "../README_内测说明.txt",
+        "to": "app/README_内测说明.txt"
+      },
+      {
+        "from": "../.env.example",
+        "to": "app/.env.example"
+      },
+      {
+        "from": "../index.html",
+        "to": "app/index.html"
+      },
+      {
+        "from": "../emotion_mapping.json",
+        "to": "app/emotion_mapping.json"
+      },
+      {
+        "from": "../PERSONA_LOAD.example.txt",
+        "to": "app/PERSONA_LOAD.example.txt"
+      },
+      {
+        "from": "../static/vendor",
+        "to": "app/static/vendor"
+      },
+      {
+        "from": "../static/models/haru",
+        "to": "app/static/models/haru"
+      },
+      {
+        "from": "../static/models/whale_DS",
+        "to": "app/static/models/whale_DS"
+      },
+      {
+        "from": "../dist_backend/pet-backend.exe",
+        "to": "backend/pet-backend.exe"
+      }
+    ],
+    "extraFiles": [
+      {
+        "from": "../README_内测说明.txt",
+        "to": "README_内测说明.txt"
+      }
+    ]
   }
 }
