@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node_modules\\electron\\dist\\electron.exe .",
     "start:posix": "node_modules/electron/dist/electron .",
+    "test": "node --test test/passthrough-state.test.js test/passthrough-rects.test.js test/passthrough-integration.test.js",
     "backend": "python -m uvicorn main:app --host 127.0.0.1 --port 8080",
     "build": "electron-builder --win",
     "build:portable": "electron-builder --win portable"
@@ -27,6 +28,9 @@
     "files": [
       "main.js",
       "preload.js",
+      "passthrough-config.js",
+      "passthrough-state.js",
+      "passthrough-rects.js",
       "assets/**/*"
     ],
     "win": {

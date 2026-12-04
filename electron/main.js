@@ -16,10 +16,13 @@ if (process.env.ELECTRON_RUN_AS_NODE) {
   process.exit(1);
 }
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, shell, globalShortcut } = require('electron');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
+const PET_CONFIG = require('./passthrough-config.js');
+const { createPassthroughMachine, STATE } = require('./passthrough-state.js');
+const { createRectRegistry } = require('./passthrough-rects.js');
 
 // 调试端口**默认关闭**：开着它等于把页面（含聊天记录）交给本机任何程序，
 // 甚至能被浏览器里的脚本连上去偷看。只有显式设了 PET_DEBUG_PORT 才开：
@@ -60,6 +63,7 @@ const WINDOW_WIDTH = 460;
 const WINDOW_HEIGHT = 800;
 
 let win = null;
+let rendererAlive = true;   // 渲染进程是否还活着（false 时不要再往页面 send）
 let tray = null;
 let backendChild = null;     // 只有我们自己拉起来的才负责关掉
 let frontendServer = null;
@@ -457,9 +461,44 @@ async function restartBackend() {
 // 窗口
 // --------------------------------------------------------------------------- //
 
-let largeMode = false;
-let normalWindowBounds = null;
-let enforcingLargeBounds = false;
+// --------------------------------------------------------------------------- //
+// 鼠标穿透：多矩形 + 180ms 滞回（事件驱动 + 心跳，不再轮询光标）               //
+//   渲染层负责两件事：① 每 100ms 报一次"该可点的矩形列表"（心跳）             //
+//                     ② 光标一动就报坐标                                    //
+//   要不要真的穿透、什么时候反悔，全部由状态机一处决定（passthrough-state.js）。//
+//   矩形判定由 passthrough-rects.js 负责；渲染层心跳超时 → 'stale' hold 强制穿透。
+// --------------------------------------------------------------------------- //
+let passthroughMachine = null;
+
+function passthrough() {
+  if (!passthroughMachine) {
+    passthroughMachine = createPassthroughMachine({
+      hysteresisMs: PET_CONFIG.HYSTERESIS_MS,
+      apply: (ignore) => {
+        if (!win || win.isDestroyed()) return;
+        try {
+          win.setIgnoreMouseEvents(!!ignore, { forward: true });
+        } catch (err) {
+          console.error('[passthrough] setIgnoreMouseEvents 失败：', err && err.message);
+        }
+      },
+      onStateChange: (ignore) => {
+        // 回声给页面：preload 用 ignoring 判断"现在能不能开始拖窗口"
+        if (!win || win.isDestroyed()) return;
+        // 渲染进程已经死了还去 send 的话，Electron 会在内部抛
+        // "Render frame was disposed..."（catch 不住，只会刷屏）。心跳看门狗正好会
+        // 在渲染层刚崩时触发一次状态切换，所以这里必须先看渲染进程是否还活着。
+        if (!rendererAlive || win.webContents.isDestroyed()) {
+          console.log('[passthrough] ->', ignore ? '穿透' : '可点', '(渲染进程已退出，跳过回声)');
+          return;
+        }
+        try { win.webContents.send('passthrough:state', !!ignore); } catch { /* ignore */ }
+        console.log('[passthrough] ->', ignore ? '穿透' : '可点');
+      },
+    });
+  }
+  return passthroughMachine;
+}
 
 function createWindow() {
   // 常态使用紧凑窗口，按住模型身体即可拖动窗口；放大态再扩展到工作区。
@@ -492,27 +531,37 @@ function createWindow() {
   });
 
   // 关键：默认「鼠标穿透」，点空白处 = 点到桌面上的东西
-  // forward: true 让页面仍能收到 mousemove，用来判断"现在是不是指着可点的东西"
+  // forward: true 让页面仍能收到 mousemove —— 事件驱动方案全靠它：
+  // 穿透状态下页面收不到普通鼠标事件，但能收到转发过来的 mousemove，
+  // preload 就是靠这个判断"光标进/出命中盒"，再让状态机决定要不要解除穿透。
   win.setIgnoreMouseEvents(true, { forward: true });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
-  win.once('ready-to-show', () => win.show());
-  win.on('move', () => {
-    if (!largeMode || enforcingLargeBounds || !win || win.isDestroyed()) return;
+  // 右键菜单由主进程弹（渲染层那套自己画的菜单已经删掉了，见 preload.js）
+  bindContextMenu();
+
+  // 命中盒参数以主进程为准（preload 里有同值兜底：sandbox 下它 require 不到本文件）。
+  // 用 on 而不是 once：后端重启会 reload 页面，重载后还得再发一次。
+  win.webContents.on('did-finish-load', () => {
     try {
-      const { workArea } = screen.getDisplayMatching(win.getBounds());
-      const b = win.getBounds();
-      if (b.x !== workArea.x || b.y !== workArea.y || b.width !== workArea.width || b.height !== workArea.height) {
-        enforcingLargeBounds = true;
-        safeSetBounds({ x: workArea.x, y: workArea.y, width: workArea.width, height: workArea.height });
-        enforcingLargeBounds = false;
-      }
-    } catch (err) {
-      console.error('[window] move 事件强制回位异常:', err && err.message);
-      enforcingLargeBounds = false;
-    }
+      win.webContents.send('pet:config', {
+        hitbox: PET_CONFIG.HITBOX,
+        extraSelectors: PET_CONFIG.EXTRA_SELECTORS,
+        hitboxId: PET_CONFIG.HITBOX_ID,
+        interactiveClass: PET_CONFIG.INTERACTIVE_CLASS,
+        heartbeatMs: PET_CONFIG.RECT_HEARTBEAT_MS,
+      });
+    } catch { /* ignore */ }
   });
+
+  win.once('ready-to-show', () => win.show());
+  // 渲染进程存活标记：心跳超时 / 崩溃后不要往一个死掉的 frame 里 send
+  win.webContents.on('render-process-gone', () => {
+    rendererAlive = false;
+    console.log('[window] 渲染进程已退出，暂停向页面推送状态');
+  });
+  win.webContents.on('did-finish-load', () => { rendererAlive = true; });
   win.on('closed', () => { win = null; });
 
   // 页面里的外链一律丢给系统浏览器，别在桌宠窗口里开
@@ -600,12 +649,13 @@ function refreshTrayMenu() {
 }
 
 function setPassthrough(ignore) {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   if (forcePassthrough) return;             // 手动穿透锁定期间，别的路径不许改窗口穿透
   if (draggingWin && ignore) return;        // 拖拽窗口期间不允许被改回穿透
-  win.setIgnoreMouseEvents(!!ignore, { forward: true });
-  // 通知页面同步状态，免得 hover 逻辑把它又改回去
-  win.webContents.send('passthrough:state', !!ignore);
+  // 一次性"推一把"：立刻切成指定状态，保持 1.2s 后交回自动判定（命中盒 + 滞回）。
+  // 快捷键 Ctrl+Alt+M / N、托盘的「打开设置面板 / 喂饭」都走这里 ——
+  // 它们的本意是"临时让窗口能吃鼠标"，不是长期钉住状态。
+  passthrough().holdFor('nudge', ignore ? STATE.IGNORING : STATE.INTERACTIVE, 1200);
 }
 
 function quitApp() {
@@ -618,19 +668,73 @@ function quitApp() {
 // IPC
 // --------------------------------------------------------------------------- //
 
-ipcMain.on('win:ignore', (_evt, ignore) => {
+// 渲染层上报两件事：
+//   ① pet:rects   —— "现在该可点的所有矩形"（每 RECT_HEARTBEAT_MS 一次，兼作心跳）
+//   ② pet:pointer —— 光标坐标（mousemove 节流 + mouseleave 时立即报）
+// 判定只在主进程做：光标落在任一矩形里 → 可点；否则穿透（离开后走 180ms 滞回）。
+const rectRegistry = createRectRegistry({ staleMs: PET_CONFIG.RECT_STALE_MS });
+let lastPointer = { x: -1, y: -1 };
+let rectsStale = false;
+
+function applyPointer(x, y) {
+  lastPointer = { x, y };
   if (!win || win.isDestroyed()) return;
-  if (forcePassthrough) return;          // 手动锁定期间，自动判决一律作废
-  win.setIgnoreMouseEvents(!!ignore, { forward: true });
+  if (rectsStale) return;                      // 渲染层失联：保持穿透，别信任何旧坐标
+  if (rectRegistry.contains(x, y)) passthrough().enter();
+  else passthrough().leave();
+}
+
+// 心跳看门狗：只在"失联 / 恢复"那一刻改一次窗口，不是每帧都动。
+// 渲染层被杀掉后 500ms 内窗口必须自己放回穿透，否则一个画不出界面的窗口会挡住整块桌面。
+function syncRectsStale() {
+  const stale = rectRegistry.isStale(Date.now());
+  if (stale === rectsStale) return;
+  rectsStale = stale;
+  console.log('[passthrough] 渲染层心跳', stale ? '超时 → 强制穿透' : '恢复');
+  passthrough().setHold('stale', stale ? STATE.IGNORING : null);
+}
+
+ipcMain.on('pet:rects', (_evt, list) => {
+  rectRegistry.setRects(list);
+  syncRectsStale();
+  // 矩形变了（聊天面板开/关、窗口尺寸变化）而光标没动，也要按新矩形重判一次
+  if (lastPointer.x >= 0 && lastPointer.y >= 0) applyPointer(lastPointer.x, lastPointer.y);
 });
 
-// 页面说"我现在有面板开着，别让穿透探针插手"：true = 锁死可点
+ipcMain.on('pet:pointer', (_evt, p) => {
+  if (!p) return;
+  const x = Number(p.x);
+  const y = Number(p.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  applyPointer(x, y);
+});
+
+setInterval(syncRectsStale, Math.max(50, Math.round(PET_CONFIG.RECT_STALE_MS / 3)));
+
+// 渲染层收到 mouseleave 时来问一次"光标到底在哪"。
+// 为什么不能直接信 mouseleave：每次 setIgnoreMouseEvents 切换，Chromium 都会补发一条
+// 假的 mouseleave（指针并没有真的离开窗口），直接当结论用就会 可点↔穿透 无限自激。
+// 这里只回一次真实坐标（屏幕坐标 → 窗口内容区 CSS 坐标），仍然是事件驱动，不是轮询。
+ipcMain.handle('pet:cursor', () => {
+  if (!win || win.isDestroyed()) return null;
+  try {
+    const p = screen.getCursorScreenPoint();
+    const b = win.getContentBounds();
+    const z = win.webContents.getZoomFactor() || 1;
+    return { x: (p.x - b.x) / z, y: (p.y - b.y) / z };
+  } catch (e) {
+    return null;
+  }
+});
+
+// 页面想临时推一把穿透状态（历史 API petDesktop.setPassthrough）：走 nudge，1.2s 后交回
+ipcMain.on('win:set-passthrough', (_evt, on) => setPassthrough(!!on));
+
+// 页面说"我现在有面板开着，别让自动判定插手"：true = 锁死可点
 ipcMain.on('win:ui-lock', (_evt, on) => {
   uiLock = !!on;
   if (!win || win.isDestroyed()) return;
-  if (uiLock) {
-    try { win.setIgnoreMouseEvents(false, { forward: true }); } catch { /* ignore */ }
-  }
+  passthrough().setHold('ui', uiLock ? STATE.INTERACTIVE : null);
 });
 
 // 手动逃生开关（右键菜单 / 托盘）
@@ -660,13 +764,16 @@ function setForcePassthrough(on) {
       draggingWin = false;              // 清掉可能残留的拖拽态
       manualPassthrough = false;        // 两种手动档互斥，免得状态打架
       uiLock = false;
-      try { win.setIgnoreMouseEvents(true, { forward: true }); } catch { /* ignore */ }
-    } else {
-      try { win.setIgnoreMouseEvents(false, { forward: true }); } catch { /* ignore */ }
     }
-    // 页面必须知道锁开了：它的 hover 判定第一步就会 return，不再发 win:ignore
+    // 所有强制来源都以 hold 的形式交给状态机，优先级见 HOLD_PRIORITY
+    const m = passthrough();
+    m.setHold('lock', null);
+    m.setHold('manual', manualPassthrough ? STATE.INTERACTIVE : null);
+    m.setHold('ui', uiLock ? STATE.INTERACTIVE : null);
+    m.setHold('drag', null);
+    m.setHold('force', forcePassthrough ? STATE.IGNORING : null);
+    // 页面必须知道锁开了：它据此决定要不要把 hover 判定发过来
     try { win.webContents.send('passthrough:manual', forcePassthrough); } catch { /* ignore */ }
-    try { win.webContents.send('passthrough:state', forcePassthrough); } catch { /* ignore */ }
   }
   refreshTrayMenu();
   console.log('[passthrough] 强制穿透 ->', forcePassthrough ? 'ON（Ctrl+Shift+P 解除）' : 'OFF');
@@ -683,7 +790,7 @@ ipcMain.on('win:toggle-manual-passthrough', () => toggleForcePassthrough());
 ipcMain.on('win:lock-hover', (_evt, on) => {
   if (!win || win.isDestroyed() || !forcePassthrough) return;
   lockHover = !!on;
-  try { win.setIgnoreMouseEvents(!lockHover, { forward: true }); } catch { /* ignore */ }
+  passthrough().setHold('lock', lockHover ? STATE.INTERACTIVE : null);
   console.log('[passthrough] 小锁例外 ->', lockHover ? '临时可点' : '恢复穿透');
 });
 
@@ -691,12 +798,9 @@ function togglePassthrough() {
   if (forcePassthrough) return;          // 强制穿透锁着的时候，别用"可点"档去覆盖它
   manualPassthrough = !manualPassthrough;
   if (win && !win.isDestroyed()) {
-    if (manualPassthrough) {
-      draggingWin = false;                       // 清掉可能残留的拖拽态
-      try { win.setIgnoreMouseEvents(false); } catch { /* ignore */ }
-    }
+    if (manualPassthrough) draggingWin = false;   // 清掉可能残留的拖拽态
+    passthrough().setHold('manual', manualPassthrough ? STATE.INTERACTIVE : null);
     win.webContents.send('win:passthrough-state', manualPassthrough);
-    win.webContents.send('passthrough:state', false);
   }
   console.log('[passthrough] 手动切换 ->', manualPassthrough ? "锁定可点" : "自动");
 }
@@ -704,53 +808,87 @@ function togglePassthrough() {
 ipcMain.on('win:toggle-passthrough', () => togglePassthrough());
 
 // --------------------------------------------------------------------------- //
-// 光标轮询：穿透死锁的解药
-//   Windows 上窗口一旦 WS_EX_TRANSPARENT，系统就不再派发 mousemove，
-//   页面于是永远不知道自己"被指着"，也就永远关不掉穿透（整个窗口变成贴图）。
-//   这里用主进程轮询系统光标，把"窗口内坐标"推给页面，页面用 elementFromPoint
-//   自己判命中，再经 win:ignore 把穿透状态打回来。
-//   只在光标落在窗口矩形内时才推（40ms 一次，几乎不耗电）。
+// 右键菜单：搬到主进程                                                            //
+//   为什么不在渲染层自己画：元素一旦带上 -webkit-app-region: drag，那片区域的    //
+//   所有指针事件就会被窗口管理器吞掉，页面根本收不到 contextmenu。               //
+//   这里改成 webContents 的 contextmenu 事件 + Menu.popup()，用系统原生菜单，    //
+//   位置/阴影/键盘导航都由系统负责，也不用再跟"穿透/不穿透"抢事件。             //
 // --------------------------------------------------------------------------- //
-let cursorTimer = null;
-let cursorInside = false;
-
-function startCursorProbe() {
-  if (cursorTimer) return;
-  cursorTimer = setInterval(() => {
-    if (!win || win.isDestroyed() || !win.isVisible()) return;
-    // 注意：手动穿透锁开着时**不能**直接 return —— 左上角小锁要靠坐标判命中，
-    // 命中它的时候要临时解除穿透让用户点得到。这里只停止"自动恢复"的写入。
-    let point;
-    try { point = screen.getCursorScreenPoint(); } catch (_) { return; }
-    const b = win.getBounds();
-    const inside = point.x >= b.x && point.x < b.x + b.width &&
-                   point.y >= b.y && point.y < b.y + b.height;
-    if (!inside) {
-      if (cursorInside) {                      // 刚离开窗口：立刻恢复穿透
-        cursorInside = false;
-        if (forcePassthrough) {
-          // 锁开着：光标离开窗口 → 小锁例外失效，窗口回到强制穿透
-          lockHover = false;
-          try { win.webContents.send('passthrough:lock-hover', false); } catch { /* ignore */ }
-          try { win.setIgnoreMouseEvents(true, { forward: true }); } catch { /* ignore */ }
-        } else if (!draggingWin && !uiLock) {
-          win.setIgnoreMouseEvents(true, { forward: true });
-          // 回声给页面：否则页面里的 ignoring 还停在 false，
-          // 用户下一次点"切换穿透"会被"状态没变"短路，要连点两下才生效
-          try { win.webContents.send('passthrough:state', true); } catch { /* ignore */ }
-        }
-      }
-      return;
-    }
-    cursorInside = true;
-    try {
-      win.webContents.send('win:cursor', Math.round(point.x - b.x), Math.round(point.y - b.y));
-    } catch (_) { /* 页面还没就绪，下一轮再说 */ }
-  }, 40);
+function buildContextMenu() {
+  return Menu.buildFromTemplate([
+    {
+      label: '⚙ 打开设置面板',
+      click: () => {
+        if (!win) return;
+        if (!win.isVisible()) win.show();
+        setForcePassthrough(false);
+        setPassthrough(false);
+        win.webContents.send('settings:open');
+      },
+    },
+    {
+      label: '🍚 喂饭',
+      click: () => {
+        if (!win) return;
+        if (!win.isVisible()) win.show();
+        setForcePassthrough(false);
+        setPassthrough(false);
+        win.webContents.send('pet:feed');
+      },
+    },
+    {
+      label: '👻 隐藏 / 显示桌宠',
+      click: () => {
+        if (!win) return;
+        win.isVisible() ? win.hide() : win.show();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '🔒 强制鼠标穿透（Ctrl+Shift+P 解除）',
+      type: 'checkbox',
+      checked: forcePassthrough,
+      click: (item) => setForcePassthrough(item.checked),
+    },
+    {
+      label: '🖱️ 锁定窗口可点（自动切换暂停）',
+      click: () => togglePassthrough(),
+    },
+    { type: 'separator' },
+    { label: '❌ 退出程序', click: () => quitApp() },
+  ]);
 }
 
-function stopCursorProbe() {
-  if (cursorTimer) { clearInterval(cursorTimer); cursorTimer = null; }
+let contextMenuOpenedAt = 0;
+
+/** 真正弹菜单。两条触发路径共用，250ms 内重复请求只弹一次。 */
+function popContextMenu() {
+  if (!win || win.isDestroyed()) return;
+  const now = Date.now();
+  if (now - contextMenuOpenedAt < 250) return;
+  contextMenuOpenedAt = now;
+  // 菜单弹出期间整窗锁成可点：否则指针稍微一偏就被判成"离开命中盒"，
+  // 菜单项第一下点击直接漏到桌面上。
+  passthrough().setHold('menu', STATE.INTERACTIVE);
+  const menu = buildContextMenu();
+  menu.popup({
+    window: win,
+    callback: () => passthrough().setHold('menu', null),
+  });
+}
+
+let contextMenuIpcBound = false;
+
+function bindContextMenu() {
+  if (!win || win.isDestroyed()) return;
+  // 路径一：webContents 的 contextmenu 事件（Chromium 主动请求系统菜单时）
+  win.webContents.on('contextmenu', () => popContextMenu());
+  // 路径二：渲染层转发的 IPC。页面里没有 -webkit-app-region: drag，指针事件不会被吞，
+  // 所以渲染层一定收得到 contextmenu；两条路都接上，哪条能用都能弹，靠时间戳去重。
+  if (!contextMenuIpcBound) {
+    contextMenuIpcBound = true;
+    ipcMain.on('win:show-context-menu', () => popContextMenu());
+  }
 }
 
 // --------------------------------------------------------------------------- //
@@ -765,16 +903,10 @@ let draggingWin = false; // 拖拽期间禁止任何"打开穿透"的请求
 ipcMain.on('win:drag-start', (_evt, pos) => {
   if (!win || win.isDestroyed() || manualPassthrough || forcePassthrough) return;
   draggingWin = true;
-  win.setIgnoreMouseEvents(false, { forward: true });
+  passthrough().setHold('drag', STATE.INTERACTIVE);   // 拖拽期间绝不允许被打回穿透
   if (win.isMinimized()) win.restore();
   win.focus();
   if (typeof win.moveTop === 'function') win.moveTop();
-  if (largeMode) {
-    // 放大态只允许前端移动模型，锁定覆盖窗口本身。
-    dragOrigin = null;
-    win.webContents.send('pet:cry', true);
-    return;
-  }
   const [x, y] = win.getPosition();
   dragOrigin = {
     x,
@@ -788,7 +920,7 @@ ipcMain.on('win:drag-start', (_evt, pos) => {
 });
 
 ipcMain.on('win:drag-move', (_evt, pos) => {
-  if (!win || win.isDestroyed() || largeMode || !dragOrigin || !pos) return;
+  if (!win || win.isDestroyed() || !dragOrigin || !pos) return;
   const x = Math.round(dragOrigin.x + (pos.screenX - dragOrigin.sx));
   const y = Math.round(dragOrigin.y + (pos.screenY - dragOrigin.sy));
   win.setPosition(x, y, false);             // false = 不做动画，跟手
@@ -797,10 +929,11 @@ ipcMain.on('win:drag-move', (_evt, pos) => {
 ipcMain.on('win:drag-end', () => {
   dragOrigin = null;
   draggingWin = false;
+  passthrough().setHold('drag', null);              // 交回自动判定（滞回生效）
   if (win && !win.isDestroyed()) win.webContents.send('pet:cry', false);
 });
 
-/* 左上角图标拖拽：即使在大模式锁定时也允许拖动窗口
+/* 左上角图标拖拽：窗口被缩成小条时也能拖动
    页面在图标上 mousedown 后发送 win:drag-from-icon-start，
    随后 mousemove 发送 win:drag-from-icon-move，
    mouseup 发送 win:drag-from-icon-end */
@@ -809,7 +942,6 @@ let iconDragOrigin = null;
 ipcMain.on('win:drag-from-icon-start', (_evt, pos) => {
   if (!win || win.isDestroyed() || !pos) return;
   try {
-    // 即使在 largeMode 下也允许通过图标拖拽
     iconDragOrigin = {
       x: win.getBounds().x,
       y: win.getBounds().y,
@@ -817,7 +949,7 @@ ipcMain.on('win:drag-from-icon-start', (_evt, pos) => {
       sy: Math.round(pos.screenY) || 0,
     };
     // 拖拽期间强制关闭穿透，防止中断
-    win.setIgnoreMouseEvents(false, { forward: true });
+    passthrough().setHold('drag', STATE.INTERACTIVE);
     if (win.isMinimized()) win.restore();
     win.focus();
     if (typeof win.moveTop === 'function') win.moveTop();
@@ -848,43 +980,8 @@ ipcMain.on('win:drag-from-icon-move', (_evt, pos) => {
 
 ipcMain.on('win:drag-from-icon-end', () => {
   iconDragOrigin = null;
+  passthrough().setHold('drag', null);
   if (win && !win.isDestroyed()) win.webContents.send('pet:cry', false);
-});
-
-ipcMain.on('win:large-mode', (_evt, on) => {
-  if (!win || win.isDestroyed()) return;
-  try {
-    const enable = !!on;
-    if (enable === largeMode) return;
-
-    if (enable) {
-      // 进入全屏锁定模式
-      normalWindowBounds = win.getBounds();
-      largeMode = true;
-      const { workArea } = screen.getDisplayMatching(normalWindowBounds);
-      // 使用 safeSetBounds 确保安全
-      safeSetBounds({ x: workArea.x, y: workArea.y, width: workArea.width, height: workArea.height });
-      // 进入全屏模式时强制禁用鼠标穿透，确保可交互
-      win.setIgnoreMouseEvents(false, { forward: true });
-      console.log('[window] 进入全屏锁定模式');
-    } else {
-      // 退出全屏锁定模式
-      largeMode = false;
-      const wa = screen.getDisplayMatching(win.getBounds()).workArea;
-      const b = normalWindowBounds || { x: wa.x, y: wa.y, width: 460, height: 800 };
-      const width = Math.min(b.width, wa.width);
-      const height = Math.min(b.height, wa.height);
-      const x = Math.max(wa.x, Math.min(b.x, wa.x + wa.width - width));
-      const y = Math.max(wa.y, Math.min(b.y, wa.y + wa.height - height));
-      safeSetBounds({ x, y, width, height });
-      normalWindowBounds = null;
-      console.log('[window] 退出全屏锁定模式');
-    }
-    // 通知页面同步 UI 状态（显示/隐藏 pet-full、pet-zoom-large 等）
-    win.webContents.send('win:large-mode', largeMode);
-  } catch (err) {
-    console.error('[window] win:large-mode 异常:', err && err.message);
-  }
 });
 
 ipcMain.on('win:quit', () => quitApp());
@@ -894,7 +991,7 @@ ipcMain.on('win:hide', () => win && win.hide());
 ipcMain.on('win:always-on-top', (_evt, on) => {
   if (!win) return;
   win.setAlwaysOnTop(!!on);
-  win.webContents.send('always-on-top:state', !!on);
+  // 原来这里还 send('always-on-top:state')，但渲染层从来没有监听者（IPC 审计发现），已删。
 });
 
 // 一键变身时页面请求换窗口高度（大鲸鱼更占地方）。
@@ -907,20 +1004,17 @@ ipcMain.on('shell:open-external', (_evt, url) => {
   }
 });
 
-ipcMain.on('win:toggle-visible', () => {
-  if (!win) return;
-  win.isVisible() ? win.hide() : win.show();
-});
-
 ipcMain.on('backend:restart', async () => {
-  const res = await restartBackend();
-  if (win) win.webContents.send('backend:restarted', !!res.ok);
+  // 页面调完自己弹 toast，从不消费返回值，所以原来那条 backend:restarted 回声已删
+  await restartBackend();
 });
 
 ipcMain.on('win:set-height', (_evt, want) => {
   if (!win || win.isDestroyed()) return;
-  // 全屏透明覆盖模式下窗口尺寸固定 = 工作区，不再按模型大小撑高（撑了就破坏全屏）
-  if (!process.env.PET_WINDOWED) return;
+  // 变身大鲸鱼时页面会请求更高的窗口（requestWindowHeight）。
+  // 早期这里有一道 `if (!process.env.PET_WINDOWED) return;` 的守卫，
+  // 但全工程没有任何地方设置这个变量 —— 等于这条通道永远空转，
+  // 变身时窗口不会变高，大鲸鱼被压在小窗口里。守卫已删，改成只做屏幕夹取。
   try {
     const { workArea } = screen.getPrimaryDisplay();
     const [w, h] = win.getSize();
@@ -1013,8 +1107,7 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     createWindow();
-    createTray();
-    startCursorProbe();          // 解穿透死锁：主进程轮询光标 → 页面判命中
+    createTray();          // 托盘是穿透死锁之外的唯一退路
     await loadApp();
 
     // Ctrl+Alt+Q 退出（无边框窗口没有关闭按钮，必须留一个不依赖鼠标的退路）
@@ -1060,8 +1153,106 @@ if (!gotLock) {
   app.on('will-quit', () => {
     const { globalShortcut } = require('electron');
     globalShortcut.unregisterAll();
-    stopCursorProbe();
+    if (passthroughMachine) { passthroughMachine.destroy(); passthroughMachine = null; }
     if (frontendServer) { try { frontendServer.close(); } catch { /* ignore */ } frontendServer = null; }
     stopBackend();
   });
 }
+
+// --------------------------------------------------------------------------- //
+// 语音输入：按 N 说话（录音 → SenseVoice 转写 → 交给页面发聊天）
+// --------------------------------------------------------------------------- //
+
+const VOICE_PY = process.env.PET_PYTHON ||
+  'D:\\deepseek-harness\\DSH Desktop\\resources\\office-runtime\\primary-runtime\\dependencies\\python\\python.exe';
+const VOICE_REC = path.join(PROJECT_ROOT, 'voice_rec.py');
+const VOICE_ASR = 'D:\\Plugins\\dsh-watch\\tools\\asr\\asr_once.py';
+const VOICE_MODEL = 'D:\\Plugins\\dsh-watch\\bin\\models\\sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17';
+
+let voiceBusy = false;
+
+const VOICE_LOG = path.join(PROJECT_ROOT, 'voice-log.txt');
+function voiceLog(line) {
+  try {
+    const ts = new Date().toISOString().slice(11, 19);
+    require('node:fs').appendFileSync(VOICE_LOG, `[${ts}] ${line}\n`);
+  } catch { /* 记日志失败不影响主流程 */ }
+}
+
+function sendToPage(channel, payload) {
+  try {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  } catch { /* 页面还没好就算了 */ }
+}
+
+function runPython(args, timeoutMs) {
+  return new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    let child;
+    try {
+      child = spawn(VOICE_PY, args, { windowsHide: true });
+    } catch (e) {
+      resolve({ code: -1, out: '', err: String(e && e.message) });
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* ignore */ }
+      resolve({ code: -2, out, err: err + ' [timeout]' });
+    }, timeoutMs);
+    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      resolve({ code: -1, out, err: String(e && e.message) });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, out, err });
+    });
+  });
+}
+
+async function voicePipeline() {
+  if (voiceBusy) return;
+  voiceBusy = true;
+  const tmp = path.join(app.getPath('temp'), `pet-voice-${Date.now()}.wav`);
+  try {
+    voiceLog('start');
+    sendToPage('voice:state', 'recording');
+    const rec = await runPython([VOICE_REC, tmp, '10'], 30000);
+    voiceLog('rec code=' + rec.code + ' out=' + rec.out.trim() + ' err=' + rec.err.trim().slice(0, 200));
+    if (!/^OK/m.test(rec.out)) {
+      voiceLog('rec failed -> empty');
+      sendToPage('voice:text', '');
+      return;
+    }
+    if (!/spoke=True/.test(rec.out)) {
+      voiceLog('no speech -> empty');
+      sendToPage('voice:text', '');
+      return;
+    }
+    sendToPage('voice:state', 'thinking');
+    const asr = await runPython([VOICE_ASR, VOICE_MODEL, tmp], 90000);
+    const lines = String(asr.out || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    let text = lines.length ? lines[lines.length - 1] : '';
+    text = text.replace(/^[\s。，、,.]*/.test(text) ? /^[\s。，、,.]*/.exec(text)[0] : '', '');
+    voiceLog('asr code=' + asr.code + ' text=' + JSON.stringify(text) + ' err=' + asr.err.trim().slice(0, 200));
+    sendToPage('voice:text', text);
+  } catch (e) {
+    voiceLog('exception ' + String(e && e.message));
+    sendToPage('voice:text', '');
+  } finally {
+    voiceBusy = false;
+  }
+}
+
+ipcMain.on('voice:listen', () => { voicePipeline(); });
+
+app.whenReady().then(() => {
+  try {
+    globalShortcut.register('Control+Alt+N', () => { voicePipeline(); });
+  } catch (e) {
+    console.error('[voice] 注册全局热键失败:', e && e.message);
+  }
+});

@@ -1798,7 +1798,7 @@
         <div class="pet-bottom" id="pet-bottom">
           <div class="btn-row">
             <!-- 聊天收起后出现的粉色小圆点：固定在按钮行里，绝不压状态条 -->
-            <button type="button" class="chat-fab" id="chat-fab"
+            <button type="button" class="chat-fab js-interactive" id="chat-fab"
                     aria-label="打开聊天面板" title="点我聊天">
               <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
                 <path d="M15.8 9.2c4.1 0 7.4 2.6 7.4 5.8v3.4c0 3.1-3.3 5.6-7.4 5.6s-7.4-2.5-7.4-5.6v-3.4c0-3.2 3.3-5.8 7.4-5.8z"
@@ -1815,7 +1815,7 @@
     </aside>
 
     <!-- ================= 右侧：聊天 ================= -->
-    <section class="chat-panel" id="chat-panel">
+    <section class="chat-panel js-interactive" id="chat-panel">
       <div class="chat-head">
         <div class="chat-head-left">
           <h2>聊天</h2>
@@ -1872,7 +1872,7 @@
 
 
   <!-- ===================== 设置面板（齿轮入口在 .pet-panel 左上角）===================== -->
-  <div class="settings-overlay" id="settings-overlay" aria-hidden="true">
+  <div class="settings-overlay js-interactive" id="settings-overlay" aria-hidden="true">
     <div class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="settings-head">
         <h2 id="settings-title">设置</h2>
@@ -1969,11 +1969,11 @@
   </div>
 
   <!-- 点开鲸鱼球后浮出的互动面板（按钮由 JS 按当前模型动态生成） -->
-  <div class="action-dock" id="action-dock" aria-label="互动动作面板"></div>
+  <div class="action-dock js-interactive" id="action-dock" aria-label="互动动作面板"></div>
 
   <!-- 全量表情面板：胶囊按钮由 JS 从模型 settings.expressions 动态生成（大鲸鱼 24 个），
        跟动作面板同一个位置、互斥显示，点一下立刻切表情 -->
-  <div class="expr-dock" id="expr-dock" aria-label="表情面板" role="dialog">
+  <div class="expr-dock js-interactive" id="expr-dock" aria-label="表情面板" role="dialog">
     <div class="expr-head">
       <div class="expr-title">表情 · <b id="expr-count">0</b></div>
       <button type="button" class="expr-clear" id="expr-clear" title="把表情复位（回到默认脸）">复位</button>
@@ -2508,6 +2508,53 @@
   window.petReact = reactToPet;
   window.petShowBubble = showBubble;
   window.petShowSticker = showSticker;
+
+  /* ---------- 语音输入：按 N 说话（录音 → 转写 → 直接发聊天） ---------- */
+  var voiceBusyLocal = false;
+
+  function voiceAsk() {
+    if (!window.petDesktop || typeof window.petDesktop.voiceListen !== "function") {
+      addSystem("（这个外壳没有语音通道，得在桌宠窗口里用）");
+      return;
+    }
+    if (voiceBusyLocal) return;
+    voiceBusyLocal = true;
+    showBubble("（在听你说……）", 8000);
+    window.petDesktop.voiceListen();
+  }
+
+  if (window.petDesktop && typeof window.petDesktop.onVoiceState === "function") {
+    window.petDesktop.onVoiceState(function (state) {
+      if (state === "recording") showBubble("（在听你说……）", 8000);
+      else if (state === "thinking") showBubble("（让我想想……）", 8000);
+    });
+  }
+
+  if (window.petDesktop && typeof window.petDesktop.onVoiceText === "function") {
+    window.petDesktop.onVoiceText(function (text) {
+      voiceBusyLocal = false;
+      var t = String(text || "").trim();
+      if (!t) { showBubble("唔……没听清，再说一遍？", 4000); return; }
+      showBubble("（我听到： " + t + " ）", 2600);
+      setTimeout(function () {
+        if (typeof input !== "undefined" && input) {
+          input.value = t;
+          if (typeof sendMessage === "function") sendMessage();
+        }
+      }, 900);
+    });
+  }
+
+  window.addEventListener("keydown", function (ev) {
+    if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    var k = ev.key;
+    if (k !== "n" && k !== "N") return;
+    var el = document.activeElement;
+    if (el && el.tagName && /^(INPUT|TEXTAREA)$/.test(el.tagName)) return;
+    ev.preventDefault();
+    voiceAsk();
+  });
+  window.petVoiceAsk = voiceAsk;
 
   /* ---------- 2.0：主动聊天心跳（1 小时一次） ---------- */
   var PROACTIVE_URL = "http://127.0.0.1:8080/pet/proactive";
@@ -5569,7 +5616,6 @@
      偶尔会算出一个 0 高度的包含块（画布跟着变成 1px 高）。所以这里再补一层
      内联布局：显式写死像素宽高，改完强制重排 + 重设渲染尺寸。 */
   var largeLayoutOn = false;
-  var largeModeByZoom = false;
 
   function largeLayout(on) {
     if (largeLayoutOn === on) return;
@@ -5611,8 +5657,6 @@
     try {
       if (document.body.classList.contains("pet-full")) return;
       document.body.classList.add("pet-full");
-      var d = petDesktop();
-      if (d && typeof d.setLargeMode === "function") d.setLargeMode(true);
     } catch (e) { /* 网页版忽略 */ }
   }
 
@@ -6442,7 +6486,7 @@
               var ch = container.clientHeight;
               // 只有当模型需要的尺寸超过当前容器尺寸时，才通知主进程扩大窗口
               if (needW > cw + 2 || needH > ch + 2) {
-                d.setContentSize({ width: needW, height: needH });
+                d.setContentSize(needW, needH);
               }
             }
           }
@@ -6536,36 +6580,18 @@
     }
   }
 
-  // 4) 监听主进程的大模式锁定状态，同步 UI
-  function initLargeModeSync() {
-    if (!window.petDesktop) return;
-    var d = window.petDesktop();
-    if (!d || typeof d.onLargeModeChange !== 'function') return;
-
-    d.onLargeModeChange(function (enabled) {
-      document.documentElement.classList.toggle('pet-full', !!enabled);
-      document.documentElement.classList.toggle('pet-zoom-large', !!enabled);
-      // 大模式时确保模型可交互（关闭穿透）
-      var container = document.getElementById('live2d-container');
-      if (container) {
-        container.style.pointerEvents = enabled ? 'auto' : 'none';
-      }
-      var hit = document.getElementById('model-hit');
-      if (hit) hit.style.display = enabled ? 'block' : 'none';
-    });
-  }
+  // 4) 大模式监听已删除：主进程那条 win:large-mode 链整条废弃（全屏锁定模式不再存在），
+  //    pet-full / pet-zoom-large 现在只由 syncZoomMode 在启动时固定设置。
 
   // 初始化
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
       initIconDrag();
       initChatFloat();
-      initLargeModeSync();
     }, { once: true });
   } else {
     initIconDrag();
     initChatFloat();
-    initLargeModeSync();
   }
 
   if (document.readyState === "loading") {

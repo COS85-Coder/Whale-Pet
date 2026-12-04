@@ -92,3 +92,8 @@ electron/dist*/
 *.backup.txt
 _served.html
 clean_for_opensource.py
+# 私人模型私有备份目录（万一以后建立，别误传）
+pet-models-private/
+
+# 语音功能运行时日志（含识别原文）
+voice-log.txt
