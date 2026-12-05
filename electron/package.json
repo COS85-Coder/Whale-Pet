@@ -1,6 +1,6 @@
 {
   "name": "jingniang-pet",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "description": "鲸娘桌宠 · Electron 桌面外壳（透明置顶 + 鼠标穿透 + 自动拉起后端）",
   "main": "main.js",
