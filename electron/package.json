@@ -1,6 +1,6 @@
 {
   "name": "jingniang-pet",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "鲸娘桌宠 · Electron 桌面外壳（透明置顶 + 鼠标穿透 + 自动拉起后端）",
   "main": "main.js",
@@ -21,6 +21,7 @@
   "build": {
     "appId": "com.jingniang.pet",
     "productName": "鲸娘桌宠",
+    "artifactName": "Whale-Pet-${version}-${arch}.${ext}",
     "directories": {
       "output": "dist",
       "buildResources": "assets"
@@ -47,9 +48,7 @@
       "shortcutName": "鲸娘桌宠",
       "artifactName": "${productName}-${version}-安装版.${ext}"
     },
-    "portable": {
-      "artifactName": "${productName}-${version}-便携版.${ext}"
-    },
+    "portable": {},
     "extraResources": [
       {
         "from": "../README_内测说明.txt",
