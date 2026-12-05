@@ -2557,7 +2557,12 @@
   window.petVoiceAsk = voiceAsk;
 
   /* ---------- 2.0：主动聊天心跳（1 小时一次） ---------- */
-  var PROACTIVE_URL = "http://127.0.0.1:8080/pet/proactive";
+  /* 在 Electron 里必须走相对路径：页面是 http://127.0.0.1:<随机端口>，
+     直连 8080 会被 CORS 挡掉（后端没配跨域头），而主进程已经把 /pet/* 代理到后端了。
+     直接浏览器打开 index.html 调试时没有代理，才用绝对地址。 */
+  var PROACTIVE_URL = window.petDesktop
+    ? "/pet/proactive"
+    : "http://127.0.0.1:8080/pet/proactive";
   var PROACTIVE_MS = 60 * 60 * 1000;
   var proactiveTimer = null;
 
