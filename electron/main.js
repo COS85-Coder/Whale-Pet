@@ -377,8 +377,12 @@ function startFrontendServer() {
     frontendServer.once('error', reject);
     frontendServer.listen(0, HOST, () => {
       const address = frontendServer.address();
-      frontendUrl = `http://${HOST}:${address.port}/`;
-      console.log('[frontend] 本地页面服务就绪：', frontendUrl);
+      /* 开发模式标记：只有非打包运行才带 ?dev=1。
+         打包版（app.isPackaged === true）地址里没有这个参数，
+         页面据此不挂 petDebugHunger 之类的调试入口。 */
+      const devSuffix = app.isPackaged ? '' : '?dev=1';
+      frontendUrl = `http://${HOST}:${address.port}/${devSuffix}`;
+      console.log('[frontend] 本地页面服务就绪：', frontendUrl, devSuffix ? '(dev)' : '(prod)');
       resolve(frontendUrl);
     });
   });

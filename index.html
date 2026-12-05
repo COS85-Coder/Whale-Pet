@@ -950,29 +950,12 @@
     text-shadow: 0 0 8px rgba(255, 123, 169, 0.5);
   }
 
-  /* 饥饿：粉 → 越满越红（饑荒警告） */
-  .stat-row[data-k="hunger"] .stat-fill {
-    background: linear-gradient(90deg, #ffd7e5 0%, #ffa3c0 100%);
-    box-shadow: 0 0 10px rgba(255, 163, 192, 0.55);
-  }
-  /* 三根条子的胶囊各带一点同色系，既统一又能一眼分辨 */
-  .stat-row[data-k="hunger"] .stat-name { background: rgba(247, 128, 168, 0.62); }
+  /* 两根条子的胶囊各带一点同色系，既统一又能一眼分辨（饥饿不画条，见 pet-hunger.config.js） */
   .stat-row[data-k="affection"] .stat-name { background: rgba(246, 104, 160, 0.64); }
   .stat-row[data-k="valence"] .stat-name { background: rgba(104, 145, 204, 0.62); }
-  .stat-row[data-k="hunger"].is-alert .stat-name {
-    background: rgba(238, 72, 92, 0.68);
-    box-shadow: 0 1px 8px rgba(238, 72, 92, 0.4),
-                inset 0 1px 0 rgba(255, 255, 255, 0.3);
-  }
   .stat-row[data-k="affection"].is-full .stat-name { background: rgba(240, 88, 148, 0.7); }
   .stat-row[data-k="valence"].is-warm .stat-name { background: rgba(232, 152, 74, 0.64); }
   .stat-row[data-k="valence"].is-cold .stat-name { background: rgba(126, 142, 166, 0.6); }
-  .stat-row[data-k="hunger"].is-alert .stat-fill {
-    background: linear-gradient(90deg, #ffb48f 0%, #ff5f6d 100%);
-    box-shadow: 0 0 12px rgba(255, 95, 109, 0.62);
-  }
-  .stat-row[data-k="hunger"].is-alert .stat-val { color: #f26a75; }
-
   /* 好感：粉，满了冒爱心 */
   .stat-row[data-k="affection"] .stat-fill {
     background: linear-gradient(90deg, #ffe2f0 0%, #ff8fbe 100%);
@@ -1825,13 +1808,9 @@
                 aria-label="收起聊天面板" title="收起聊天，只留鲸娘">✕</button>
       </div>
 
-      <!-- 状态面板：聊天面板顶部状态栏（每 3 秒从 /api/state 拉一次） -->
+      <!-- 状态面板：聊天面板顶部状态栏（每 3 秒从 /api/state 拉一次）
+           饥饿不在这里显示——只用行为表达（见 static/pet-hunger.config.js） -->
       <div class="stat-panel" id="stat-panel" aria-label="鲸娘状态">
-        <div class="stat-row" data-k="hunger">
-          <span class="stat-name">饥饿</span>
-          <span class="stat-track"><span class="stat-fill"></span></span>
-          <span class="stat-val">--</span>
-        </div>
         <div class="stat-row" data-k="affection">
           <span class="stat-name">好感</span>
           <span class="stat-track"><span class="stat-fill"></span></span>
@@ -1984,6 +1963,9 @@
   <!-- 滚轮缩放时飘一下的百分比提示 -->
   <div class="zoom-toast" id="zoom-toast"></div>
 
+<!-- 饥饿感配置：阈值 / 气泡频率 / 文案（改这里，别改下面的逻辑） -->
+<script src="/static/pet-hunger.config.js"></script>
+
 <script>
 (function () {
   "use strict";
@@ -2053,8 +2035,192 @@
   pollBackendStatus();
 
   /* ==================================================================
-     状态面板：饥饿度 / 好感度 / 心情值
+     饥饿感：三档（正常 / 有点饿 / 很饿）
      ------------------------------------------------------------------
+     · 阈值、气泡频率、文案全在 static/pet-hunger.config.js，逻辑一行都不用改
+     · 不画数字进度条：饿了只用「气泡 + 表情 + 待机动作变少 + 摸头反应变弱」表达
+     · 数据来源：GET /api/state 的 mood.hunger（3 秒一次）
+                 + 聊天/喂饭响应里顺带的 mood（立刻对齐，不等轮询）
+     · 喂饭瞬间先把饥饿值压到 normal（乐观 UI），再以后端返回的值为准
+     ================================================================== */
+  /* 开发模式判定（打包版一律 false，调试入口不会挂到 window 上）：
+     ① 主进程在非打包运行时给页面地址加 ?dev=1（它用 app.isPackaged 判断）
+     ② NODE_ENV=development 的兜底（纯浏览器调试时可能只有这一条）
+     ③ Electron 打包环境里根本没有 process，也不会命中前两条 */
+  var PET_DEV = (function () {
+    try {
+      if (/[?&]dev=1(&|$)/.test(location.search)) return true;
+      if (typeof process !== "undefined" && process && process.env) {
+        if (process.env.NODE_ENV === "production") return false;
+        if (process.env.NODE_ENV === "development") return true;
+      }
+    } catch (e) { /* 拿不到就按生产处理 */ }
+    return false;
+  })();
+
+  var HUNGER_CFG = window.PET_HUNGER_CONFIG || {};
+  var HUNGER_TIERS = (HUNGER_CFG.tiers || [
+    { key: "starving", min: 80, label: "很饿" },
+    { key: "peckish", min: 60, label: "有点饿" },
+    { key: "normal", min: 0, label: "正常" }
+  ]).slice().sort(function (a, b) { return b.min - a.min; });
+
+  var hungerValue = null;            // 最近一次的饥饿值（0~100，越高越饿）
+  var hungerTier = "normal";         // 当前档位 key
+  var hungerBegTimer = null;         // 讨饭气泡定时器
+  var hungerQuietUntil = 0;          // 喂完之后的静默期（不讨饭、不弹进档提示）
+  var hungerHoldUntil = 0;           // 调试保持期：这段时间内忽略轮询，手灌的值不被冲掉
+
+  function hungerTierOf(v) {
+    var n = Number(v);
+    if (!isFinite(n)) return hungerTier;          // 没数据就保持原档，别乱跳
+    for (var i = 0; i < HUNGER_TIERS.length; i++) {
+      if (n >= HUNGER_TIERS[i].min) return HUNGER_TIERS[i].key;
+    }
+    return "normal";
+  }
+
+  function hungerLabelOf(key) {
+    for (var i = 0; i < HUNGER_TIERS.length; i++) {
+      if (HUNGER_TIERS[i].key === key) return HUNGER_TIERS[i].label;
+    }
+    return "";
+  }
+
+  function hungerCfgOf(section) {
+    var all = HUNGER_CFG[section] || {};
+    return all[hungerTier] || all.normal || null;
+  }
+
+  function hungerClearBegging() {
+    if (hungerBegTimer) { clearTimeout(hungerBegTimer); hungerBegTimer = null; }
+  }
+
+  /* 排下一次讨饭：正常档不排；很饿档间隔明显更短（见配置 begging.*.gapMs） */
+  function hungerScheduleBegging() {
+    hungerClearBegging();
+    var cfg = hungerCfgOf("begging");
+    if (!cfg || hungerTier === "normal") return;
+
+    var range = (cfg.gapMs && cfg.gapMs.length === 2) ? cfg.gapMs : [60000, 90000];
+    var wait = range[0] + Math.random() * Math.max(0, range[1] - range[0]);
+    wait += Math.max(0, hungerQuietUntil - Date.now());
+
+    hungerBegTimer = setTimeout(function () {
+      hungerBegTimer = null;
+      try {
+        if (hungerTier !== "normal" && document.visibilityState === "visible") {
+          var lines = cfg.lines || [];
+          if (lines.length) {
+            showBubble(lines[Math.floor(Math.random() * lines.length)], cfg.holdMs || 6000);
+          }
+          if (typeof window.petPlayEmotion === "function" && cfg.emotion) {
+            window.petPlayEmotion(cfg.emotion, cfg.action || "");
+          } else if (cfg.expression && typeof window.petPlayExpression === "function") {
+            window.petPlayExpression(cfg.expression);   // 情绪表里没这一档就点名表情
+          }
+        }
+      } catch (e) { /* 这一句说失败了就下一句 */ }
+      hungerScheduleBegging();
+    }, wait);
+  }
+
+  /* 唯一的饥饿值入口：所有来源（轮询 / 聊天 / 喂饭）都走这里 */
+  function setHunger(v, opts) {
+    var n = Number(v);
+    if (!isFinite(n)) return;
+    /* 调试保持期内，非强制写入一律忽略（否则 3 秒一次的轮询会把灌进去的值冲掉） */
+    if (!(opts && opts.force) && Date.now() < hungerHoldUntil) return;
+    n = Math.max(0, Math.min(100, n));
+    var next = hungerTierOf(n);
+    var prevTier = hungerTier;
+    hungerValue = n;
+
+    if (next === prevTier) return;               // 同档只更新数值，不重排定时器
+    hungerTier = next;
+
+    if (next === "normal") hungerClearBegging();
+    else hungerScheduleBegging();
+
+    if (opts && opts.silent) return;
+    if (Date.now() < hungerQuietUntil && next !== "normal") return;   // 刚喂完别说饿
+    var line = (HUNGER_CFG.enterLine || {})[next];
+    if (line) showBubble(line, 4200);
+  }
+
+  /* 待机小动作：越饿越少动（scheduleIdleAction 里用） */
+  function hungerIdleFactor() {
+    return hungerCfgOf("idle") || { gapScale: 1, chance: 0.65 };
+  }
+
+  /* 摸摸头反馈强度 0~1（hoverPetHead 里用） */
+  function hungerPetScale() {
+    var cfg = hungerCfgOf("pet");
+    return (cfg && typeof cfg.scale === "number") ? cfg.scale : 1;
+  }
+
+  function hungerPetExpression() {
+    var cfg = hungerCfgOf("pet");
+    return (cfg && cfg.expression) || "开心";
+  }
+
+  /* 喂饭：立刻回正常档 + 一句被喂饱的反应（点下去就播，不等后端） */
+  function hungerOnFeed() {
+    var feed = HUNGER_CFG.feed || {};
+    var lines = feed.lines || [];
+    hungerClearBegging();
+    hungerQuietUntil = Date.now() + (feed.quietMs || 90000);
+
+    var to = (typeof feed.resetTo === "number") ? feed.resetTo : 0;
+    hungerValue = Math.max(0, Math.min(100, to));
+    hungerTier = hungerTierOf(hungerValue);
+
+    if (lines.length) {
+      showBubble(lines[Math.floor(Math.random() * lines.length)], 6000);
+    }
+    return hungerTier;
+  }
+
+  /* Live2D 那段脚本在另一个 IIFE 里，跨作用域只能走 window */
+  window.petHungerIdleFactor = hungerIdleFactor;
+  window.petHungerPetScale = hungerPetScale;
+  window.petHungerPetExpression = hungerPetExpression;
+
+  /* 喂饭失败回退：把乐观改掉的档位还回去（值本身由下面的轮询重新对齐） */
+  function hungerRestore(prevValue, prevTier) {
+    hungerQuietUntil = 0;                    // 没喂上就别装吃饱了
+    if (typeof prevValue === "number" && isFinite(prevValue)) hungerValue = prevValue;
+    hungerTier = prevTier || hungerTierOf(hungerValue);
+    if (hungerTier === "normal") hungerClearBegging();
+    else hungerScheduleBegging();
+  }
+
+  /* 调试入口只在开发模式挂出来，打包版 window 上不会有 petDebugHunger */
+  if (PET_DEV) {
+    window.petDebugHunger = {
+      state: function () { return { value: hungerValue, tier: hungerTier, label: hungerLabelOf(hungerTier) }; },
+      /* 真机调档：set 会顺带把轮询按住，等一会儿就能看到这一档的完整表现
+         petDebugHunger.set(85)        看「很饿」
+         petDebugHunger.set(65)        看「有点饿」
+         petDebugHunger.release()      交还给后端（不然要等到保持期结束） */
+      set: function (v, holdMs) {
+        hungerHoldUntil = Date.now() + (typeof holdMs === "number" ? holdMs : 60000);
+        setHunger(v, { force: true });
+        return window.petDebugHunger.state();
+      },
+      release: function () {
+        hungerHoldUntil = 0;
+        return window.petDebugHunger.state();
+      },
+      feed: function () { return hungerOnFeed(); },
+      fail: function () { hungerRestore(hungerValue, hungerTier); }
+    };
+  }
+
+  /* ==================================================================
+     状态面板：好感度 / 心情值
+     ------------------------------------------------------------------
+     · 饥饿值不在这里显示（不画数字进度条），改用行为表达
      · 定时读 GET /api/state（后端只读接口，内部就一句 state_manager.get_state()）
      · 聊天 / 喂饭成功后，直接用响应里的 mood 立刻刷一帧，再等下一次轮询对齐
      · 数值量纲不固定（0~1 / 0~10 / 0~100 都可能），统一折算成百分比再画
@@ -2065,7 +2231,7 @@
   const statPanel = document.getElementById("stat-panel");
   const statRows = {};
 
-  ["hunger", "affection", "valence"].forEach(function (key) {
+  ["affection", "valence"].forEach(function (key) {
     const row = document.querySelector('.stat-row[data-k="' + key + '"]');
     if (!row) return;
     statRows[key] = {
@@ -2076,11 +2242,10 @@
   });
 
   /* 取值范围照 README / 状态机契约来，不做量纲猜测：
-       饥饿 hunger    0 ~ 100（越高越饿）
        好感 affection 0 ~ 100
-       心情 valence  -100 ~ 100（负=生气/委屈/吃醋，0=平静，正=开心） */
+       心情 valence  -100 ~ 100（负=生气/委屈/吃醋，0=平静，正=开心）
+       饥饿 hunger 0 ~ 100 不画条，只喂给 setHunger() 做分档 */
   const STAT_RANGE = {
-    hunger: [0, 100],
     affection: [0, 100],
     valence: [-100, 100]
   };
@@ -2116,12 +2281,8 @@
     if (!mood || typeof mood !== "object") return false;
     let touched = false;
 
-    const h = toPercent("hunger", mood.hunger);
-    if (h !== null && statRows.hunger) {
-      paint("hunger", h, h + "%");
-      statRows.hunger.row.classList.toggle("is-alert", h >= 80);   // 越满越红
-      touched = true;
-    }
+    /* 饥饿值不画进度条：交给分档逻辑（气泡 / 表情 / 待机 / 摸头） */
+    setHunger(mood.hunger);
 
     const a = toPercent("affection", mood.affection);
     if (a !== null && statRows.affection) {
@@ -2577,6 +2738,9 @@
       var data = await resp.json();
       if (!data || !data.ok) return;          // 后端说没理由，就别烦主人
       reactToPet(data);
+      if (data.mood && data.mood.hunger !== undefined) {
+        setHunger(data.mood.hunger, { silent: true });   // 饥饿值顺手对齐，不额外弹提示
+      }
       var logBox = document.getElementById("chat-log");
       if (logBox && typeof window.petAppendPetLine === "function") {
         window.petAppendPetLine(data.text || data.reply || "");
@@ -2614,11 +2778,16 @@
     feedPending = true;
     feedBtn.disabled = true;
 
+    /* 乐观更新前的快照：喂饭失败就把档位还回这个状态，别让它一直以为吃饱了 */
+    const prevHunger = (typeof hungerValue === "number") ? hungerValue : null;
+    const prevTier = hungerTier;
+
     // 乐观 UI：点下去立刻吃（本地播动作 + 冒心），后端慢也完全不卡手感
     live2dBox.classList.remove("is-feeding");
     void live2dBox.offsetWidth; /* 重置动画 */
     live2dBox.classList.add("is-feeding");
     spawnHearts();
+    hungerOnFeed();                         // 立刻回正常档 + 一句被喂饱的反应（不等后端）
     try {
       if (typeof window.petFeed === "function") {
         window.petFeed();                       // 立刻出蛋包饭，不等 /api/feed
@@ -2632,8 +2801,13 @@
       const reply = pickReply(data);
 
       addSystem(reply || "喂饭成功，它吃得很香～");
-      applyMood(data && data.mood);          // ← 吃饱了 hunger 掉、affection 涨，条子当场缩
+      applyMood(data && data.mood);          // ← 吃饱了 hunger 掉、affection 涨（饥饿值走分档，不画条）
     } catch (err) {
+      /* 没喂上：把乐观改掉的档位还回去，并说一句 */
+      hungerRestore(prevHunger, prevTier);
+      live2dBox.classList.remove("is-feeding");
+      const feedCfg = HUNGER_CFG.feed || {};
+      showBubble(feedCfg.failLine || "没喂上，再试一次", feedCfg.failHoldMs || 5000);
       addSystem("喂饭没成功：" + friendlyError(err), true);
     } finally {
       feedPending = false;
@@ -4298,8 +4472,12 @@
   }
 
   window.__regionAt = regionAt;   // 调试：控制台可直接 __regionAt({clientX:230,clientY:42})
-  function startPetFeedback(ev, region) {
+  function startPetFeedback(ev, region, intensity) {
     procAnim = null;
+    /* intensity 0~1：摸摸头的反馈强度。不传 = 1（和以前完全一样）。
+       饥饿档位传更小的值 —— 越饿反应越敷衍，见 static/pet-hunger.config.js 的 pet 段 */
+    var k = (typeof intensity === "number" && isFinite(intensity))
+      ? Math.max(0, Math.min(1, intensity)) : 1;
     var canvas = app.view || app.renderer.view;
     var rect = canvas.getBoundingClientRect();
     TRACK.on = true;
@@ -4308,15 +4486,15 @@
     var base = trackingPose();
     var touch = Object.assign({}, base);
     if (region === "head") {
-      touch.ParamEyeLOpen = 0;
-      touch.ParamEyeROpen = 0;
-      touch.ParamAngleY = base.ParamAngleY + 5;    // 微微仰头
+      touch.ParamEyeLOpen = 1 - k;                 // k=1 闭眼；k=0.3 只是眯一下
+      touch.ParamEyeROpen = 1 - k;
+      touch.ParamAngleY = base.ParamAngleY + 5 * k;    // 微微仰头
     } else {
       var side = region === "left-cheek" ? -1 : 1;
-      touch.ParamAngleX = side * 8;
-      touch.ParamBodyAngleX = side * 3;
-      touch.ParamEyeLOpen = 0.55;
-      touch.ParamEyeROpen = 0.55;
+      touch.ParamAngleX = side * 8 * k;
+      touch.ParamBodyAngleX = side * 3 * k;
+      touch.ParamEyeLOpen = 1 - 0.45 * k;
+      touch.ParamEyeROpen = 1 - 0.45 * k;
     }
     petFeedback = { region: region, startedAt: performance.now(), base: base, touch: touch };
   }
@@ -4333,12 +4511,18 @@
     if (regionAt(ev) !== "head") return;                   // 只摸头，脸颊留给点击
 
     headPatCD = now;
+    /* 越饿反应越敷衍：强度 0~1 来自 static/pet-hunger.config.js 的 pet 段 */
+    var petK = (typeof window.petHungerPetScale === "function") ? window.petHungerPetScale() : 1;
     try {
-      startPetFeedback(ev, "head");
+      startPetFeedback(ev, "head", petK);
     } catch (e) {
       console.warn("[pet] 悬停摸摸头失败：", e);
     }
-    try { playExpressionByName("闭眼口水"); } catch (e) { /* 换皮没有就算了 */ }
+    try {
+      var petExpr = petK >= 0.5 ? "闭眼口水"
+        : ((typeof window.petHungerPetExpression === "function") ? window.petHungerPetExpression() : "悲伤");
+      playExpressionByName(petExpr);
+    } catch (e) { /* 换皮没有就算了 */ }
   }
 
   if (petHitBox) petHitBox.addEventListener("mousemove", hoverHeadPat, { passive: true });
@@ -4386,12 +4570,17 @@
 
       // 暂停视线追踪：目标归零，交给摸头姿态曲线（它自带平滑过渡，不会瞬移）
       TRACK.on = false; TRACK.tx = 0; TRACK.ty = 0;
-      startPetFeedback(ev, "head");
 
-      if (typeof playMotion === "function") {
+      /* 很饿的时候摸头只是"抬眼看你一下"：强度变弱、不摇不点头 */
+      var petK = (typeof window.petHungerPetScale === "function") ? window.petHungerPetScale() : 1;
+      var petExpr = (typeof window.petHungerPetExpression === "function")
+        ? window.petHungerPetExpression() : "开心";
+      startPetFeedback(ev, "head", petK);
+
+      if (typeof playMotion === "function" && petK >= 0.5) {
         if (!playMotion("Tap")) playMotion("Idle");     // 没有 Tap 组就退回 Idle，绝不让它抛
       }
-      try { playExpressionByName("开心"); } catch (e2) { /* 表情表里没有就忽略 */ }
+      try { playExpressionByName(petExpr); } catch (e2) { /* 表情表里没有就忽略 */ }
 
       if (hoverPetTimer) clearTimeout(hoverPetTimer);
       hoverPetTimer = setTimeout(function () {           // 1.5 秒后恢复视线追踪
@@ -4549,13 +4738,17 @@
 
   function scheduleIdleAction() {
     if (idleActionTimer) clearTimeout(idleActionTimer);
-    var wait = 22000 + Math.random() * 18000;
+    /* 越饿越安静：间隔倍率与触发概率都由 static/pet-hunger.config.js 的 idle 段控制 */
+    var idle = (typeof window.petHungerIdleFactor === "function") ? window.petHungerIdleFactor() : null;
+    var gapScale = (idle && idle.gapScale) || 1;
+    var chance = (idle && typeof idle.chance === "number") ? idle.chance : 0.65;
+    var wait = (22000 + Math.random() * 18000) * gapScale;
     idleActionTimer = setTimeout(function () {
       try {
         if (ready && model && !procAnim && !dragCrying && document.visibilityState === "visible") {
           var pool = ["Tap_Nod", "Action_LookAround", "Action_Shake", "Action_Jump"];
           var pick = pool[Math.floor(Math.random() * pool.length)];
-          if (Math.random() < 0.65) playProcedural(pick, 0);
+          if (Math.random() < chance) playProcedural(pick, 0);
         }
       } catch (e) { /* 忽略 */ }
       scheduleIdleAction();
@@ -5035,6 +5228,7 @@
   if (switchBtn) switchBtn.addEventListener("click", switchModel);
 
   window.petPlayEmotion = playEmotion;
+  window.petPlayExpression = playExpressionByName;   // 饥饿气泡的兜底表情走这条
   window.petPlayMotion = playMotion;  // 控制台排查用：petPlayMotion("动作组名")
   window.petFeed = playFeed;          // 喂饭按钮走这条：只出蛋包饭
   window.petReset = resetModel;       // 控制台可手动归位，等价于 Pageup+PageDown

@@ -76,6 +76,10 @@
         "to": "app/static/vendor"
       },
       {
+        "from": "../static/pet-hunger.config.js",
+        "to": "app/static/pet-hunger.config.js"
+      },
+      {
         "from": "../static/models/haru",
         "to": "app/static/models/haru"
       },
