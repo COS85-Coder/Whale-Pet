@@ -1152,6 +1152,14 @@ haru 的文件名（F01~F08）比模型里的名字（f00~f07）大 1，改映�
 > 两套模型的 moc3 / 贴图 / 动作文件（`static/models/` 已整体加入 `.gitignore`）。
 > 使用请自行从作者（神宫凉子 / 六青）处获取，放进 `static/models/` 即可。
 
+### 补充三条（容易踩的地方）
+
+1. **SA 传染**：模型是 CC BY-NC-SA 4.0。**衍生作品必须继续用 NC-SA 发布**，不能改挂 MIT——包括格式转换、改贴图、加动作，以及**基于它训练的 LoRA**。
+2. **署名要留全文**：BY 要求保留许可证文本，不只是写个名字。完整协议见 [`LICENSES/CC-BY-NC-SA-4.0.txt`](LICENSES/CC-BY-NC-SA-4.0.txt)，汇总见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
+3. **Cubism SDK 是另一套许可**：播放 Live2D 依赖 Cubism SDK，它由 Live2D 公司单独授权（个人/小规模有免费额度，但有年营收门槛），与本项目 MIT、与模型 CC 协议互相独立。**模型许可干净 ≠ 软件整体干净。**
+
+> 一句话：**代码可以随便用（MIT），模型不能替你商用（NC），改了也不能换许可（SA）。**
+
 ### 提交前自查
 
 发布自己的 fork 之前，跑一遍：
