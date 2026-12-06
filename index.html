@@ -740,6 +740,7 @@
   }
   .pet-bubble.is-in { opacity: 1; }
   .pet-bubble.is-fading { opacity: 0; transition: opacity .3s ease-in; }
+  .pet-bubble.is-hard { transition: opacity .12s ease-out; }   /* 换段硬切：旧段直接摘掉，新段 120ms 淡入 */
   .pet-bubble.is-clickable { pointer-events: auto; cursor: pointer; }
 
   /* 三行封顶：外层留出尾巴，正文单独裁 */
@@ -3123,16 +3124,11 @@ function getPetRectRaw() {
     rec.idx += 1;
     if (rec.idx >= rec.segments.length) { bubbleClear(); return; }
     rec.expanded = false;
-    /* 交叉淡出：旧段留在原处淡出，新段同时在它上面淡入，
-       两段重叠 300ms，中间不会出现"什么都没有"的空帧 */
-    var oldEl = rec.el;
-    if (oldEl) {
-      oldEl.classList.remove("is-clickable", "js-interactive");
-      oldEl.classList.add("is-fading");
-      setTimeout(function () { if (oldEl.parentNode) oldEl.remove(); }, BUBBLE_FADE_MS + 40);
-    }
+    /* 硬切：旧段直接摘掉，不留 is-fading、不跟新段重叠，
+       允许中间出现 1 帧空白；新段从 opacity 0 用 120ms 淡入 */
+    if (rec.el && rec.el.parentNode) rec.el.remove();
     var el = document.createElement("div");
-    el.className = "pet-bubble";
+    el.className = "pet-bubble is-hard";
     var tx = document.createElement("div");
     tx.className = "pet-bubble-text";
     el.appendChild(tx);
