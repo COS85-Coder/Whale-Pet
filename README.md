@@ -978,6 +978,52 @@ backup_models.bat E:\备份\鲸娘.7z
 
 ---
 
+## 开发
+
+### 打包内置后端（`dist_backend/pet-backend.exe`）
+
+桌面版的后端优先跑随包的 `dist_backend/pet-backend.exe`（PyInstaller 单文件）。
+**只要动了 Python 侧任何一个文件**（`main.py` / `settings_api.py` / `llm_client.py` /
+`prompt_engine.py` / `state_manager.py` …），就必须重打这个 exe——否则 exe 里还是旧代码，
+源码能用的接口在打包版上会不一样（踩过一次：新加的 `ui.skin` 在旧 exe 上 POST 返回
+400「没有需要保存的界面开关」，皮肤选择记不住）。
+
+构建环境（本机实测）：**Python 3.10 + PyInstaller 6.22.3**，spec 在
+`build_backend/pet-backend.spec`（入口 `../main.py`，hiddenimports 里带 uvicorn / dotenv / nacl）。
+
+```powershell
+cd D:\deepseek-harness\qq-live2d-pet
+copy dist_backend\pet-backend.exe dist_backend\pet-backend.exe.bak      # 先留旧的
+& "C:\Users\17877\AppData\Local\Programs\Python\Python310\python.exe" -m PyInstaller `
+    build_backend\pet-backend.spec --noconfirm `
+    --distpath dist_backend --workpath build_backend\_work
+```
+
+要点：
+
+- 要用**装了 PyInstaller 的那个 Python**（系统 PATH 里的 `python` 可能是别的运行时，
+  `-m PyInstaller` 会报 `No module named PyInstaller`）。
+- `--distpath dist_backend` 直接把产物落到 `dist_backend\pet-backend.exe`，不用手工搬。
+- `dist_backend/`、`build_backend/` 都在 `.gitignore` 里，exe 和 `.bak` 不入库。
+
+打完自检（起在 8099，别撞 8080 上正跑的那个）：
+
+```powershell
+$env:PET_ROOT = "D:\deepseek-harness\qq-live2d-pet"
+.\dist_backend\pet-backend.exe --host 127.0.0.1 --port 8099
+```
+
+```powershell
+curl.exe http://127.0.0.1:8099/api/settings/ui
+curl.exe -X POST -H "Content-Type: application/json" -d '{\"skin\":\"sprite\"}' http://127.0.0.1:8099/api/settings/ui
+```
+
+期望：GET 里带 `"skin":"live2d"`（没写过就是默认值），POST 返回
+`{"ok":true,"restart_required":false,"ui":{...,"skin":"sprite"}}`；传 `{"skin":"nope"}`
+应返回 400。
+
+---
+
 ## 测试
 
 四个测试文件都是**自给自足**的：不需要真 QQ、不需要真模型、不需要 VTS、不需要联网。
