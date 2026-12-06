@@ -160,6 +160,10 @@ function injectChrome() {
     .drag-pill { -webkit-user-select: none; }
     .drag-pill:active { cursor: grabbing; }
 
+    /* 设置面板标题栏 = 拖窗口的手柄（面板打开时会盖住模型，只能靠它挪窗口） */
+    .settings-head, .settings-head h2, .settings-head .settings-mode { cursor: grab; }
+    .settings-head:active, .settings-head h2:active, .settings-head .settings-mode:active { cursor: grabbing; }
+
     /* 关闭键：无边框窗口没有标题栏，右上角给一个（悬停才显形） */
     .electron-close {
       position: fixed; top: 8px; right: 10px; width: 26px; height: 26px;
@@ -438,7 +442,9 @@ function toggleManualPassthroughLock() {
 function bindWindowDrag() {
   const isTextTarget = (t) =>
     !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
-  const DRAG_ZONE = '#model-hit';
+  // 设置面板铺满整个窗口，盖住了 #model-hit；不把它的标题栏也当拖拽区，
+  // 面板一开就没法挪窗口了（点哪里都被 overlay 吃掉）。
+  const DRAG_ZONE = '#model-hit, .settings-head';
   const NO_DRAG_IN_ZONE = 'button, input, textarea, select, a, .stat-track, .chat-fab';
 
   let mode = null;                   // 'right' | 'alt' | 'zone'
