@@ -2732,7 +2732,10 @@
   var BUBBLE_PRIORITY = { perform: 3, voice: 2, local: 1 };
   var BUBBLE_MAX_CHARS = 30;      // 单条上限，超了按句切条
   var BUBBLE_CPS = 35;            // 打字机速度：字/秒
-  var BUBBLE_HOLD_MS = 5000;      // 打完停 5 秒
+  var BUBBLE_HOLD_MS = 5000;      // 停留兜底（按字数算出来的上限也是它）
+  var BUBBLE_HOLD_MIN = 2000;     // 停留下限
+  var BUBBLE_HOLD_MAX = 5000;     // 停留上限
+  var BUBBLE_MS_PER_CHAR = 120;   // 每字停留：10 字 1200 → 命中下限；30 字 3600；60 字 7200 → 命中上限
   var BUBBLE_FADE_MS = 300;       // 淡出时长
   var BUBBLE_LEAD_MS = 120;       // 跟随延迟
   var BUBBLE_FOLLOW_MS = 40;      // 跟随采样周期
@@ -2824,7 +2827,93 @@
   var PET_RECT_TAU_MS = 100;        // 时间常数：约 3τ ≈ 0.3s 收敛
   var petRectCache = { at: -1e9, raw: null, smooth: null };
 
-  function getPetRectRaw() {
+  /* Live2D 的 getBounds() 顶上带一条透明边（模型画布比实际形体高），气泡照着 bbox 摆就被挤到窗口顶。
+   这里遍历 coreModel 的全部 drawable 顶点求并集：拿"可见 drawable 的顶"和"整体 bbox 的顶"的比例，
+   折回 CSS px 得到 visibleTopInset。算不出来（没有 coreModel / 空集 / 抛错）返回 0，即退回 bbox。 */
+var petInsetCache = new Map();          // modelKey -> 顶部透明边占整框高度的比例（0..0.9）
+
+function petModelKey(model) {
+  try {
+    var st = model && model.internalModel && model.internalModel.settings;
+    var url = st && (st.url || (st.model && st.model.url));
+    if (url) {
+      var u = String(url);
+      var q = u.indexOf("?");
+      if (q > 0) u = u.slice(0, q);                    // 去掉 ?v= 缓存戳
+      try { u = decodeURIComponent(u); } catch (e2) { /* 已是明文就算了 */ }
+      return u;                                        // %E5%A4%A7… 与明文归一成同一个 key
+    }
+  } catch (e) { /* 拿不到 url 就用兜底 key */ }
+  return "default";
+}
+
+/* 量一次，返回"顶部透明边 / 整框高度"的比例；量不出来返回 0 */
+function petMeasureTopRatio(model) {
+  try {
+    var cm = model && model.internalModel && model.internalModel.coreModel;
+    if (!cm || typeof cm.getDrawableCount !== "function" || typeof cm.getDrawableVertices !== "function") return 0;
+    var count = cm.getDrawableCount();
+    var aMin = Infinity, aMax = -Infinity, vMax = -Infinity, seen = 0;
+    for (var i = 0; i < count; i += 1) {
+      var v = null;
+      try { v = cm.getDrawableVertices(i); } catch (e) { v = null; }
+      if (!v || !v.length) continue;
+      seen += 1;
+      var show = true;
+      try {
+        if (typeof cm.getDrawableDynamicFlagIsVisible === "function" && !cm.getDrawableDynamicFlagIsVisible(i)) show = false;
+        if (show && typeof cm.getDrawableOpacity === "function" && !(cm.getDrawableOpacity(i) > 0.01)) show = false;
+      } catch (e2) { show = true; }
+      for (var k = 1; k < v.length; k += 2) {
+        var y = v[k];
+        if (y < aMin) aMin = y;
+        if (y > aMax) aMax = y;
+        if (show && y > vMax) vMax = y;
+      }
+    }
+    var ratio = 0;
+    if (seen > 0 && isFinite(aMin) && isFinite(aMax) && isFinite(vMax) && aMax - aMin > 1e-6) {
+      var r = (aMax - vMax) / (aMax - aMin);          // 顶部透明边占整框高度的比例
+      if (r > 0 && r < 0.9) ratio = r;
+    }
+    return ratio;
+  } catch (e) { return 0; }
+}
+
+/* 对外：返回 CSS px。按 modelKey 缓存比例，窗口/缩放变了也不用重量；算不出就是 0（退回 bbox） */
+function petVisibleTopInset(model, bboxHCss) {
+  try {
+    if (!model || !(bboxHCss > 0)) return 0;
+    var key = petModelKey(model);
+    var ratio;
+    if (petInsetCache.has(key)) ratio = petInsetCache.get(key);
+    else {
+      ratio = petMeasureTopRatio(model);
+      petInsetCache.set(key, ratio);
+    }
+    if (!(ratio > 0) || ratio >= 0.9) return 0;
+    return bboxHCss * ratio;
+  } catch (e) {
+    return 0;                                        // 可见头顶算不出来就退回 bbox，绝不抛
+  }
+}
+window.petVisibleTopInset = petVisibleTopInset;
+window.petInsetCacheInfo = function () {
+  var out = {};
+  try {
+    petInsetCache.forEach(function (v, k) { out[k] = +Number(v).toFixed(4); });
+  } catch (e) { /* 读不到就返回空 */ }
+  return out;
+};
+
+/* 换模型/换皮肤：作废 100ms 采样；传了 model 就把这个模型的 inset 比例也丢掉，下次重新量 */
+function petInvalidateRect(model) {
+  petRectCache = { at: -1e9, raw: null, smooth: null };
+  try { if (model) petInsetCache.delete(petModelKey(model)); } catch (e) { /* 清不掉就算了 */ }
+}
+window.petInvalidateRect = petInvalidateRect;
+
+function getPetRectRaw() {
     var box = document.getElementById("live2d-container");
     if (!box) return null;
     var br = box.getBoundingClientRect();
@@ -2867,15 +2956,20 @@
         var bw = b.width > 0 ? b.width : (m.width || 0) * sx;
         var bh = b.height > 0 ? b.height : (m.height || 0) * sx;
         if (!(bw > 0) || !(bh > 0)) return null;
+        var topCss = br.top + b.y / mult;
+        var botCss = br.top + (b.y + bh) / mult;
+        /* getBounds() 顶部含透明边：按"可见 drawable 并集"把顶往下收 */
+        var inset = petVisibleTopInset(m, bh / mult);
+        if (inset > 0 && inset < botCss - topCss - 4) topCss += inset;
         return {
-          x: br.left + b.x / mult, y: br.top + b.y / mult,
-          w: bw / mult, h: bh / mult,
+          x: br.left + b.x / mult, y: topCss,
+          w: bw / mult, h: botCss - topCss,
           cx: br.left + (b.x + bw / 2) / mult,
-          top: br.top + b.y / mult,
-          bottom: br.top + (b.y + bh) / mult,
+          top: topCss,
+          bottom: botCss,
           left: br.left + b.x / mult,
           right: br.left + (b.x + bw) / mult,
-          width: bw / mult, height: bh / mult
+          width: bw / mult, height: botCss - topCss
         };
       } catch (e) { /* 继续兜底 */ }
     }
@@ -2921,6 +3015,29 @@
     bubbleFollow.top = null;
   }
 
+  /* 停留时间按字数自适应：clamp(字数 × 120ms, 2000, 5000) */
+  function bubbleHoldMs(chars) {
+    var n = Math.max(0, Number(chars) || 0);
+    var v = Math.round(n * BUBBLE_MS_PER_CHAR);
+    if (v < BUBBLE_HOLD_MIN) v = BUBBLE_HOLD_MIN;
+    if (v > BUBBLE_HOLD_MAX) v = BUBBLE_HOLD_MAX;
+    return v;
+  }
+
+  /* 每段实际停留时间记账，验收用（不影响播放） */
+  var bubbleTrace = [];
+  function bubbleTracePush(rec, skipped) {
+    try {
+      bubbleTrace.push({
+        idx: rec.idx,
+        chars: (rec.segments[rec.idx] || "").length,
+        hold: rec.holdMs,
+        dwell: rec.holdStart ? (Date.now() - rec.holdStart) : 0,
+        skipped: !!skipped
+      });
+    } catch (e) { /* 记账失败不影响播放 */ }
+  }
+
   function bubbleClear() {
     var rec = bubbleNow;
     if (!rec) { bubbleFollowStop(); return; }
@@ -2936,30 +3053,41 @@
   function bubbleHold(rec) {
     if (!bubbleNow || bubbleNow !== rec) return;
     if (rec.holdTimer) clearTimeout(rec.holdTimer);
+    rec.holdStart = Date.now();
     rec.holdTimer = setTimeout(function () {
       if (!bubbleNow || bubbleNow !== rec) return;
-      rec.el.classList.add("is-fading");
-      rec.el.classList.remove("is-clickable", "js-interactive");
-      rec.fadeTimer = setTimeout(function () {
-        if (!bubbleNow || bubbleNow !== rec) return;
-        if (rec.idx + 1 < rec.segments.length) bubbleNextSegment(rec);
-        else bubbleClear();
-      }, BUBBLE_FADE_MS);
-    }, rec.holdMs || BUBBLE_HOLD_MS);
+      bubbleAdvance(rec, false);
+    }, rec.holdMs);
   }
 
-  /* 三条硬上限：3 行（≈68px）、宽度 = 宠物宽 ×0.95、高度不超过宠物高度 ×0.45
-     超了就把这一段截断加「…」（展开看全文不受影响） */
+  /* 换段/收尾统一走这里：hold 到期或用户点一下都调它，立刻切下一条 */
+  function bubbleAdvance(rec, skipped) {
+    if (!bubbleNow || bubbleNow !== rec) return;
+    if (rec.holdTimer) { clearTimeout(rec.holdTimer); rec.holdTimer = null; }
+    if (rec.fadeTimer) { clearTimeout(rec.fadeTimer); rec.fadeTimer = null; }
+    bubbleTracePush(rec, skipped);
+    if (rec.idx + 1 < rec.segments.length) {
+      bubbleNextSegment(rec);
+      return;
+    }
+    // 最后一段：淡出后清场
+    if (rec.el) {
+      rec.el.classList.remove("is-clickable", "js-interactive");
+      rec.el.classList.add("is-fading");
+    }
+    rec.fadeTimer = setTimeout(function () {
+      if (bubbleNow !== rec) return;
+      bubbleClear();
+    }, BUBBLE_FADE_MS + 20);
+  }
+
+  /* 三条硬上限：3 行（≈68px）、宽度 = 宠物宽 ×0.95
+     超过「3 行 × 每行字数」才截断加「…」（展开看全文不受影响）。
+     气泡高度由「3 行上限（15px × 1.5 × 3）」保证，不需要额外的比例截断。 */
   function bubbleClipSegment(text) {
-    var box = getPetRect();
     var budget = bubbleBudget();
     var perLine = Math.max(6, Math.floor((budget.maxW - 30) / 15));
-    var lineH = 22.5;
     var maxLines = 3;
-    if (box && box.h > 0) {
-      var byPet = Math.floor((box.h * 0.45) / lineH);
-      if (byPet >= 1 && byPet < maxLines) maxLines = byPet;      // 宠物太矮 → 按 45% 缩行数
-    }
     var capChars = Math.max(4, maxLines * perLine - 1);           // 预留一个字的省略号
     if (text.length <= capChars) return { text: text, clipped: false, maxLines: maxLines };
     return { text: text.slice(0, capChars) + "…", clipped: true, maxLines: maxLines };
@@ -2982,6 +3110,7 @@
         rec.typeTimer = null;
         rec.textEl.textContent = full;
         rec.el.classList.add("is-clickable", "js-interactive");
+        rec.holdMs = rec.holdOverride || bubbleHoldMs(full.length);   // 本段停留时间：打完这一秒按字数现算
         bubbleHold(rec);
         return;
       }
@@ -2994,17 +3123,29 @@
     rec.idx += 1;
     if (rec.idx >= rec.segments.length) { bubbleClear(); return; }
     rec.expanded = false;
-    if (rec.el && rec.el.parentNode) rec.el.remove();   // 旧段先摘掉，别留残影
+    /* 交叉淡出：旧段留在原处淡出，新段同时在它上面淡入，
+       两段重叠 300ms，中间不会出现"什么都没有"的空帧 */
+    var oldEl = rec.el;
+    if (oldEl) {
+      oldEl.classList.remove("is-clickable", "js-interactive");
+      oldEl.classList.add("is-fading");
+      setTimeout(function () { if (oldEl.parentNode) oldEl.remove(); }, BUBBLE_FADE_MS + 40);
+    }
     var el = document.createElement("div");
     el.className = "pet-bubble";
     var tx = document.createElement("div");
     tx.className = "pet-bubble-text";
     el.appendChild(tx);
+    el.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (bubbleNow !== rec) return;
+      bubbleAdvance(rec, true);                 // 点一下：立刻切下一条，不等 hold
+    });
     bubbleLayer.appendChild(el);
     rec.el = el;
     rec.textEl = tx;
     bubblePlace(true);
-    setTimeout(function () { if (el.parentNode) el.classList.add("is-in"); }, 16);
+    requestAnimationFrame(function () { if (el.parentNode) el.classList.add("is-in"); });
     bubbleType(rec);
   }
 
@@ -3111,10 +3252,12 @@
     if (!segments.length) return false;
 
     bubbleClear();                                    // 新气泡立刻顶掉旧的，不排队
+    bubbleTrace.length = 0;                           // 每次说话重新记账
     var rec = {
       source: source, segments: segments, idx: 0, full: clean, expanded: false,
       el: null, textEl: null, typeTimer: null, holdTimer: null, fadeTimer: null,
-      holdMs: opts.holdMs || BUBBLE_HOLD_MS
+      holdMs: 0, holdStart: 0,
+      holdOverride: opts.holdMs || 0                 // 指定了就按指定的，否则按字数算
     };
     bubbleNow = rec;
 
@@ -3126,15 +3269,7 @@
     el.addEventListener("click", function (ev) {
       ev.stopPropagation();
       if (bubbleNow !== rec) return;
-      rec.expanded = !rec.expanded;
-      if (rec.expanded) {
-        el.classList.add("is-expanded");
-        tx.textContent = rec.full;                    // 展开 = 这条回复过滤后的全文
-      } else {
-        el.classList.remove("is-expanded");
-        tx.textContent = rec.segments[rec.idx];
-      }
-      bubbleHold(rec);                                // 点一下重新计时
+      bubbleAdvance(rec, true);                       // 点一下：立刻跳到下一条，不等 hold
     });
     bubbleLayer.appendChild(el);
     rec.el = el;
@@ -3155,6 +3290,8 @@
     say: bubbleSay,
     clear: bubbleClear,
     box: petScreenBox,
+    trace: function () { return bubbleTrace.slice(); },
+    holdFor: bubbleHoldMs,
     state: function () {
       if (!bubbleNow) return null;
       var r = bubbleNow.el ? bubbleNow.el.getBoundingClientRect() : null;
@@ -6146,6 +6283,9 @@
       app.stage.addChild(next);
       model = next;
       suppressArtifactDrawables(next);       // 换模型后同样要补上（补丁按模型实例走）
+      // 换模型：可见头顶的透明边要重新算一次，气泡别带着旧模型的偏移
+      // 缓存本体在气泡模块的作用域里，这里只能走它挂出来的接口
+      if (typeof window.petInvalidateRect === "function") window.petInvalidateRect(next);
 
       // 4) 字典 + 归位清单跟着换，重新量尺寸、重新记基线（两套参数完全不同）
       applyProfile(target);
@@ -6166,6 +6306,11 @@
       console.info("[live2d] 已切换到 " + target.label + "（" + target.file + "）");
     } catch (err) {
       console.warn("[live2d] 切换模型失败", err);
+      /* 不留半初始化：先回退到上一次正常尺寸，没有基线就用默认尺寸兜底；
+         stage 上如果挂着一个没量出尺寸的模型（scale 停在 1），这一步会把它拉回框内 */
+      try {
+        if (!restoreLastFit()) fitFallback();
+      } catch (e2) { /* 兜底也失败就保持现状，绝不二次抛出 */ }
       fail("切换到" + target.label + "失败：" + (err && err.message ? err.message : "未知错误"), err);
     } finally {
       switching = false;
@@ -7303,6 +7448,58 @@
      可用区域 = 画布容器（它已经被状态条/按钮/聊天框挤掉），
      基准 = min(可用宽 × 0.9 / 模型宽, 可用高 × 0.9 / 模型高)，
      所以窗口多大、聊天框开没开，模型都完整落在剩下的地方，不会被切。 */
+  /* ---------- 尺寸兜底 ----------
+     任何一步（载入 / fit / resize）抛错都不能把模型留在半初始化状态：
+     先回退到上一次算好的 scale + position，没有基线就按 internalModel 估一个默认尺寸。 */
+  var LAST_GOOD_FIT = null;        // { scale, x, y }
+  /* 绝对上下限只当"疯值探测器"：大鲸鱼正常贴合就是 0.185，
+     所以下限不能设成 0.3（那会把模型顶大 1.6 倍，正好是"只露半张脸"的反面）。 */
+  var FIT_SCALE_MIN = 0.05;
+  var FIT_SCALE_MAX = 2.0;
+
+  function restoreLastFit() {
+    try {
+      if (!model || !LAST_GOOD_FIT || !isFinitePositive(LAST_GOOD_FIT.scale)) return fitFallback();
+      model.scale.set(LAST_GOOD_FIT.scale, LAST_GOOD_FIT.scale);
+      model.position.set(LAST_GOOD_FIT.x, LAST_GOOD_FIT.y);
+      lastScale = LAST_GOOD_FIT.scale;
+      placeModel();
+      syncModelHit();
+      console.warn("[fit] 已回退到上一次正常尺寸 scale=" + LAST_GOOD_FIT.scale.toFixed(3));
+      return true;
+    } catch (e) {
+      console.warn("[fit] 回退上一次尺寸失败：", e);
+      return fitFallback();
+    }
+  }
+
+  function fitFallback() {
+    try {
+      if (!model || !container) return false;
+      var nw = model.internalModel && model.internalModel.width;
+      var nh = model.internalModel && model.internalModel.height;
+      if (!isFinitePositive(nw) || !isFinitePositive(nh)) return false;
+      var w = container.clientWidth * STAGE_MULT;
+      var h = container.clientHeight * STAGE_MULT;
+      if (!isFinitePositive(w) || !isFinitePositive(h)) return false;
+      var s = Math.min((w * 0.9) / nw, (h * 0.9) / nh);
+      if (!isFinitePositive(s)) return false;
+      s = Math.max(FIT_SCALE_MIN, Math.min(FIT_SCALE_MAX, s));
+      model.scale.set(s, s);
+      model.position.set(w / 2, h / 2);
+      baseScale = s;
+      lastScale = s;
+      placeModel();
+      syncModelHit();
+      console.warn("[fit] 回退到默认尺寸 scale=" + s.toFixed(3));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  window.petRestoreLastFit = restoreLastFit;
+  window.petFitFallback = fitFallback;
+
   function fit() {
     try {
       // 像素分支：Sprite 没有 internalModel，按 PIXEL_TEX 原图另算（见 fitPixel）
@@ -7344,6 +7541,12 @@
         fitScale = Math.min(candidateScale * MODEL_BOOST, edge);
       }
       if (!isFinitePositive(fitScale) || !isFinitePositive(edge)) return;
+      // 疯值保护：贴合比例正常是 0.1~0.4，超出这个量级说明这帧量到了坏数据（模型还没就绪）
+      if (fitScale < FIT_SCALE_MIN || fitScale > FIT_SCALE_MAX) {
+        console.warn("[fit] 贴合比例 " + fitScale.toFixed(4) + " 超出合理区间，本次不应用，回上一次尺寸");
+        restoreLastFit();
+        return;
+      }
       baseScale = fitScale;
       if (!isFinitePositive(baseScale)) return;
 
@@ -7354,6 +7557,14 @@
       // 窗口固定大小：无论哪种布局都按容器切边，模型只能等比缩在框里，绝不越界被裁
       if (scale > edge) scale = edge;
       if (!isFinitePositive(scale)) return;
+      // 绝对上下限：算歪了也不让模型变成半张脸或糊满屏
+      if (scale < FIT_SCALE_MIN) {
+        console.warn("[fit] scale " + scale.toFixed(3) + " 低于下限，钳到 " + FIT_SCALE_MIN);
+        scale = FIT_SCALE_MIN;
+      } else if (scale > FIT_SCALE_MAX) {
+        console.warn("[fit] scale " + scale.toFixed(3) + " 超过上限，钳到 " + FIT_SCALE_MAX);
+        scale = FIT_SCALE_MAX;
+      }
       var nextZoom = scale / baseScale;
       if (!isFinitePositive(nextZoom)) return;
 
@@ -7375,8 +7586,11 @@
       placeModel();
       syncModelHit();
       syncZoomMode();
+      LAST_GOOD_FIT = { scale: scale, x: model.position.x, y: model.position.y };
+      window.petLastFit = LAST_GOOD_FIT;
     } catch (e) {
-      console.error('[fit] 模型布局计算失败，本帧跳过：', e);
+      console.error('[fit] 模型布局计算失败：', e);
+      restoreLastFit();                     // 别停在半初始化，回上一次正常尺寸
     }
   }
 
@@ -7527,6 +7741,17 @@
     }
     bind();
   }
+
+  /* 冒烟兜底：未捕获错误一律把模型尺寸拉回正常值（先回上一次正常尺寸，没有就默认尺寸），
+     避免异常打断 fit/resize 后 scale 停在中间值、只露半张脸。 */
+  window.addEventListener("error", function (ev) {
+    try { console.warn("[smoke] 运行时错误，检查模型尺寸：", ev && ev.message); } catch (e) { /* 记日志都失败就算了 */ }
+    try { if (!restoreLastFit()) fitFallback(); } catch (e) { /* 兜底失败就保持现状，别再抛 */ }
+  });
+  window.addEventListener("unhandledrejection", function (ev) {
+    try { console.warn("[smoke] promise 未处理，检查模型尺寸：", ev && ev.reason); } catch (e) { /* 同上 */ }
+    try { if (!restoreLastFit()) fitFallback(); } catch (e) { /* 同上 */ }
+  });
 
   /* ---------- 舞台：PIXI 应用 + 透明背景 ---------- */
   /* 舞台按容器的 2 倍开（蓝图那套 window.innerWidth * 2 的思路）：
