@@ -135,6 +135,7 @@ window.addEventListener('DOMContentLoaded', () => {
   };
   relay('settings:open', 'settings');
   relay('pet:feed', 'feed');
+  relay('pet:walk', 'walk');
 });
 
 function injectChrome() {
@@ -695,6 +696,9 @@ contextBridge.exposeInMainWorld('petDesktop', {
   dragFromIconStart: (pos) => ipcRenderer.send('win:drag-from-icon-start', pos),
   dragFromIconMove: (pos) => ipcRenderer.send('win:drag-from-icon-move', pos),
   dragFromIconEnd: () => ipcRenderer.send('win:drag-from-icon-end'),
+  // 触摸互动：页面每 100ms 把当前六个热区矩形推给主进程（兼作心跳）。
+  // 主进程 500ms 收不到就无条件恢复穿透 —— 渲染层崩了也不许一个透明窗锁死桌面。
+  hotzones: (list) => ipcRenderer.send('pet:hotzones', Array.isArray(list) ? list : []),
   // ---- 语音输入（按 N 说话）----
   // 让主进程开始一次「录音 → 转写」，结果通过 onVoiceText 回来
   voiceListen: () => ipcRenderer.send('voice:listen'),

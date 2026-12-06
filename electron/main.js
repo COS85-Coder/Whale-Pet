@@ -68,6 +68,14 @@ let tray = null;
 let backendChild = null;     // 只有我们自己拉起来的才负责关掉
 let frontendServer = null;
 let frontendUrl = '';
+
+/* 走动只对像素皮肤有效：菜单据此把「让她走走」置灰并改文案（Live2D 不做任何位移） */
+function isPixelSkin() {
+  return !!process.env.PET_PIXEL || /[?&]pixel(=|&|$)/.test(frontendUrl || '');
+}
+function walkMenuLabel() {
+  return isPixelSkin() ? '🚶 让她走走' : '🚶 让她走走（仅像素皮肤可用）';
+}
 let backendEnsurePromise = null;
 let quitting = false;
 
@@ -381,7 +389,11 @@ function startFrontendServer() {
          打包版（app.isPackaged === true）地址里没有这个参数，
          页面据此不挂 petDebugHunger 之类的调试入口。 */
       const devSuffix = app.isPackaged ? '' : '?dev=1';
-      frontendUrl = `http://${HOST}:${address.port}/${devSuffix}`;
+      /* 像素分支入口：窗口是无边框的，没法手打 ?pixel，
+         所以给一个环境变量开关：PET_PIXEL=1 npm start → 直接加载像素版。
+         不设这个变量时拼出来的 URL 和以前完全一样。 */
+      const pixelSuffix = process.env.PET_PIXEL ? (devSuffix ? '&pixel' : '?pixel') : '';
+      frontendUrl = `http://${HOST}:${address.port}/${devSuffix}${pixelSuffix}`;
       console.log('[frontend] 本地页面服务就绪：', frontendUrl, devSuffix ? '(dev)' : '(prod)');
       resolve(frontendUrl);
     });
@@ -627,6 +639,17 @@ function refreshTrayMenu() {
       },
     },
     {
+      label: walkMenuLabel(),
+      enabled: isPixelSkin(),
+      click: () => {
+        if (!win || !isPixelSkin()) return;
+        if (!win.isVisible()) win.show();
+        setForcePassthrough(false);
+        setPassthrough(false);
+        win.webContents.send('pet:walk');
+      },
+    },
+    {
       label: '👻 隐藏 / 显示桌宠',
       click: () => {
         if (!win) return;
@@ -714,6 +737,36 @@ ipcMain.on('pet:pointer', (_evt, p) => {
 });
 
 setInterval(syncRectsStale, Math.max(50, Math.round(PET_CONFIG.RECT_STALE_MS / 3)));
+
+// --------------------------------------------------------------------------- //
+// 触摸互动热区心跳
+//   页面每 100ms 上报当前六个热区（head/ear×2/face/hand×2/body/foot 的屏幕矩形）。
+//   主进程 500ms 收不到 → 无条件恢复穿透：渲染层崩掉时不能让透明窗把桌面锁死。
+//   与上面的 pet:rects 是两条独立通道，任一条超时都强制穿透（双保险）。
+// --------------------------------------------------------------------------- //
+const HOTZONE_STALE_MS = 500;
+let hotZoneSeen = false;
+let hotZoneAt = 0;
+let hotZones = [];
+let hotZoneStale = false;
+
+function syncHotZoneStale() {
+  if (!hotZoneSeen) return;                     // 一次都没上报过（功能关着）就别乱锁
+  const stale = Date.now() - hotZoneAt > HOTZONE_STALE_MS;
+  if (stale === hotZoneStale) return;
+  hotZoneStale = stale;
+  console.log('[touch] 热区心跳', stale ? '500ms 超时 → 强制穿透' : '恢复');
+  passthrough().setHold('touchstale', stale ? STATE.IGNORING : null);
+}
+
+ipcMain.on('pet:hotzones', (_evt, list) => {
+  hotZones = Array.isArray(list) ? list : [];
+  hotZoneAt = Date.now();
+  hotZoneSeen = true;
+  syncHotZoneStale();
+});
+
+setInterval(syncHotZoneStale, 150);
 
 // 渲染层收到 mouseleave 时来问一次"光标到底在哪"。
 // 为什么不能直接信 mouseleave：每次 setIgnoreMouseEvents 切换，Chromium 都会补发一条
@@ -838,6 +891,17 @@ function buildContextMenu() {
         setForcePassthrough(false);
         setPassthrough(false);
         win.webContents.send('pet:feed');
+      },
+    },
+    {
+      label: walkMenuLabel(),
+      enabled: isPixelSkin(),
+      click: () => {
+        if (!win || !isPixelSkin()) return;
+        if (!win.isVisible()) win.show();
+        setForcePassthrough(false);
+        setPassthrough(false);
+        win.webContents.send('pet:walk');
       },
     },
     {
