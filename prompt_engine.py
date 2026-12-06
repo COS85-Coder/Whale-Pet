@@ -310,6 +310,7 @@ def load_memory_file() -> str | None:
         return None
 
 PROMPT_TEMPLATE = """{persona}
+{body_actions}
 {voice}
 # 你现在的心情（这是你真实的状态，不是设定）
 {state_line}
@@ -333,6 +334,15 @@ PROMPT_TEMPLATE = """{persona}
 - emotion 只能取：{emotions}
 - action 只能取：{actions}
 示例：{{"reply": "哼，才不是特意等你的。", "emotion": "shy", "action": "Action_LookAround"}}"""
+
+
+# 身体动作清单：她真的只有这几个动作（前端关键词直连 + Live2D/Q版各一套实现）。
+# 写进 System Prompt，是为了让她在"做不到"时直说，而不是编一套理由糊弄主人。
+BODY_ACTIONS_TEXT = """# 你能做的身体动作
+你能做的身体动作只有：走路、停下、睡觉、醒来、转头看人。
+除此之外的动作（坐下、拿东西、跳）你做不到。
+用户要求你做不到的动作时，直接说『这个我还做不到』，不要编理由，
+也不要假装自己能做（『这个我还做不到』这句要原样说出来，可以用你自己的语气包一层）。"""
 
 
 def persona_source() -> dict[str, Any]:
@@ -370,6 +380,7 @@ def build_prompt(
 
     return PROMPT_TEMPLATE.format(
         persona=persona_text,
+        body_actions=BODY_ACTIONS_TEXT,
         voice=voice_text,
         state_line=state_sentence(state).strip(),
         emotions=" / ".join(EMOTIONS),

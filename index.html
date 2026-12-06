@@ -2665,13 +2665,17 @@
 
   /* ---------- 发送消息 ---------- */
   async function sendMessage() {
-    if (chatPending) return;
-
     const text = input.value.trim();
     if (!text) {
       input.focus();
       return;
     }
+
+    // 说话即动作：本地先扫一遍关键词，命中就立刻动；请求照常发，两边并行。
+    // 放在 chatPending 判断之前 —— 上一条回复还没回来时她也要听话（"别动了"必须立刻停）。
+    try { petActionDispatch(text); } catch (e) { console.warn("[action] 解析失败，跳过：", e); }
+
+    if (chatPending) return;
 
     if (!backendReady) {
       addSystem("本鲸娘还在苏醒中，请稍等…");
@@ -2706,6 +2710,165 @@
       input.focus();
     }
   }
+
+  /* ================== 说话即动作（关键词直连，不过模型） ==================
+     用户点发送 → 本地正则扫一遍 → 命中立刻执行 → 原文照常发给模型（两边并行）。
+     · walk 只在 Q版（sprite）真走；Live2D 下只在气泡里说「这个皮肤走不了哦」
+     · 同一动作 2 秒内不重复触发（不同动作互不影响）
+     · 命中的关键词不从消息里删掉
+     · 每个动作都包在 try/catch 里，动作挂了也不许影响聊天
+     ============================================================== */
+  var PET_ACTION_RULES = [
+    { action: "walk",  re: /走|过去|过来|出去|散散步|活动一下/ },
+    { action: "stop",  re: /站住|别动|停下|回来/ },
+    { action: "sleep", re: /睡|困了|睡觉|休息/ },
+    { action: "wake",  re: /醒醒|起床|起来/ },
+    { action: "look",  re: /看我|转过来/ }
+  ];
+  var PET_ACTION_DEBOUNCE_MS = 2000;     // 同一动作的冷却
+  var PET_WALK_AUTO_STOP_MS = 4000;      // 走 4 秒自动停
+  var PET_ACTION_NO_WALK_TIP = "这个皮肤走不了哦";
+
+  var petActionState = { walking: false, sleeping: false };
+  var petActionLastAt = Object.create(null);
+  var petActionLog = [];
+  var petActionWalkTimer = null;
+
+  /* 指针位置（两套皮共用）：Live2D 的 petLookAt / Q版的朝向都读它 */
+  var petActionPointer = { x: 0, y: 0, seen: false };
+  window.__petPointer = petActionPointer;
+  window.addEventListener("pointermove", function (ev) {
+    if (!ev || !isFinite(ev.clientX)) return;
+    petActionPointer.x = ev.clientX;
+    petActionPointer.y = ev.clientY;
+    petActionPointer.seen = true;
+  }, { passive: true, capture: true });
+
+  function petActionParse(text) {
+    var s = String(text == null ? "" : text);
+    if (!s) return null;
+    for (var i = 0; i < PET_ACTION_RULES.length; i++) {
+      var m = PET_ACTION_RULES[i].re.exec(s);
+      if (m) return { action: PET_ACTION_RULES[i].action, keyword: m[0], at: m.index };
+    }
+    return null;
+  }
+
+  function petActionSay(text) {
+    try {
+      if (typeof bubbleSay === "function") bubbleSay(text, { source: "local" });
+    } catch (e) { console.warn("[action] 气泡失败：", e); }
+  }
+
+  function petActionClearWalkTimer() {
+    if (petActionWalkTimer) { clearTimeout(petActionWalkTimer); petActionWalkTimer = null; }
+    petActionState.walking = false;
+  }
+
+  /* 五个动作的唯一出口，返回 {ok, note}；note 进日志，方便验收回看 */
+  function petActionRun(action) {
+    var pixel = !!window.PIXEL_MODE;
+
+    if (action === "walk") {
+      if (!pixel) {                       // Live2D：只说话，不位移
+        petActionSay(PET_ACTION_NO_WALK_TIP);
+        return { ok: false, note: "live2d-no-walk" };
+      }
+      petActionClearWalkTimer();
+      petActionState.sleeping = false;    // 一起身就算醒了
+      var started = (typeof window.petPixelWalk === "function") && window.petPixelWalk(null);   // null = 朝鼠标那一侧
+      if (!started) return { ok: false, note: "pixel-walk-rejected" };
+      petActionState.walking = true;
+      petActionWalkTimer = setTimeout(function () {
+        petActionWalkTimer = null;
+        petActionState.walking = false;
+        try { if (typeof window.petPixelStop === "function") window.petPixelStop(); } catch (e) {}
+      }, PET_WALK_AUTO_STOP_MS);
+      return { ok: true, note: "walk-4s" };
+    }
+
+    if (action === "stop") {
+      petActionClearWalkTimer();
+      if (pixel && typeof window.petPixelStop === "function") window.petPixelStop();
+      return { ok: true, note: pixel ? "pixel-stop" : "live2d-nothing-to-stop" };
+    }
+
+    if (action === "sleep") {
+      petActionClearWalkTimer();
+      petActionState.sleeping = true;
+      if (pixel) {
+        if (typeof window.petPixelStop === "function") window.petPixelStop();
+        /* Q版素材只有 idle / walk / turn 三套帧，没有睡姿帧：
+           按约定"保持当前帧"，再用 😴 贴纸表达睡着 */
+        if (typeof window.petShowSticker === "function") window.petShowSticker("sleepy", "");
+        return { ok: true, note: "pixel-sleep-keep-frame" };
+      }
+      if (typeof window.petPlayEmotion === "function") window.petPlayEmotion("sleepy", "Action_Droop");
+      return { ok: true, note: "live2d-sleepy-expression" };
+    }
+
+    if (action === "wake") {
+      petActionState.sleeping = false;
+      petActionClearWalkTimer();
+      if (pixel) {
+        if (typeof window.petPixelStop === "function") window.petPixelStop();
+        if (typeof window.petShowSticker === "function") window.petShowSticker("excited", "");
+        return { ok: true, note: "pixel-stand" };
+      }
+      if (typeof window.petPlayEmotion === "function") window.petPlayEmotion("neutral", "Idle");
+      return { ok: true, note: "live2d-neutral" };
+    }
+
+    if (action === "look") {
+      var p = petActionPointer;
+      if (pixel) {
+        var left = p.seen ? (p.x < window.innerWidth / 2) : false;
+        if (typeof window.petPixelFlipX === "function") window.petPixelFlipX(left);
+        return { ok: true, note: "pixel-flip-" + (left ? "left" : "right") };
+      }
+      var look = (typeof window.petLookAt === "function") ? window.petLookAt(1600) : false;
+      return { ok: !!look, note: look ? "live2d-look" : "live2d-look-unavailable" };
+    }
+
+    return { ok: false, note: "unknown-action" };
+  }
+
+  /* 发送时调用：解析 → 冷却判断 → 执行 → 记一行日志（没命中也会记，方便看"为什么没动"） */
+  function petActionDispatch(text) {
+    var hit = petActionParse(text);
+    var row = { t: Date.now(), text: String(text || "").slice(0, 40), keyword: "", action: "", ok: false, note: "", blocked: false };
+    if (!hit) { petActionLog.push(row); return row; }
+
+    row.keyword = hit.keyword;
+    row.action = hit.action;
+
+    var now = Date.now();
+    var last = petActionLastAt[hit.action] || 0;
+    if (now - last < PET_ACTION_DEBOUNCE_MS) {
+      row.blocked = true;
+      row.note = "cooldown " + (now - last) + "ms";
+      petActionLog.push(row);
+      return row;
+    }
+    petActionLastAt[hit.action] = now;
+
+    var res = petActionRun(hit.action);
+    row.ok = !!res.ok;
+    row.note = res.note || "";
+    petActionLog.push(row);
+    try { console.log("[action]", hit.action, "←", hit.keyword, "|", row.note); } catch (e) {}
+    return row;
+  }
+
+  /* 验收 / 控制台排查用 */
+  window.petActionDebug = {
+    parse: petActionParse,
+    dispatch: petActionDispatch,
+    log: function () { return petActionLog.slice(); },
+    state: function () {
+      return { walking: petActionState.walking, sleeping: petActionState.sleeping, pixel: !!window.PIXEL_MODE, pointer: petActionPointer };
+    }
+  };
 
   /* ---------- 情绪联动：把后端返回的 emotion / action 交给模型 ---------- */
   function playEmotionFromBackend(data) {
@@ -5760,8 +5923,37 @@ function getPetRectRaw() {
   window.petHoverPet = hoverPetHead;   // 调试：控制台 petHoverPet({clientX:230,clientY:40})
 
   // 鼠标离开窗口 / 切到别的应用：目标回零，靠插值自然"转回来"，不是瞬间跳回
-  document.addEventListener("mouseleave", function () { TRACK.on = false; });
-  window.addEventListener("blur", function () { TRACK.on = false; });
+  // 但"说话即动作"的 look 会申请一段保持时间，这段时间里不许被离开事件打断
+  var LOOK_HOLD_UNTIL = 0;
+  document.addEventListener("mouseleave", function () {
+    if (performance.now() >= LOOK_HOLD_UNTIL) TRACK.on = false;
+  });
+  window.addEventListener("blur", function () {
+    if (performance.now() >= LOOK_HOLD_UNTIL) TRACK.on = false;
+  });
+
+  /* 说话即动作：让头和视线"转过去看"指针一次，保持 holdMs，之后交回自动追踪。
+     指针位置由页面全局的 window.__petPointer 提供（在聊天面板上也算数）。 */
+  window.petLookAt = function (holdMs) {
+    try {
+      var canvas = (app && (app.view || app.renderer.view)) || document.getElementById("live2d-container");
+      if (!canvas) return false;
+      var rect = canvas.getBoundingClientRect();
+      if (!rect || !rect.width || !rect.height) return false;
+      var p = window.__petPointer;
+      var px = (p && p.seen) ? p.x : rect.left + rect.width / 2;
+      var py = (p && p.seen) ? p.y : rect.top + rect.height * 0.25;
+      TRACK.on = true;
+      TRACK.tx = Math.max(-1, Math.min(1, ((px - rect.left) / rect.width) * 2 - 1));
+      TRACK.ty = Math.max(-1, Math.min(1, ((py - rect.top) / rect.height) * 2 - 1));
+      LOOK_HOLD_UNTIL = performance.now() + (holdMs || 1600);
+      console.log("[action] look →", TRACK.tx.toFixed(2), TRACK.ty.toFixed(2));
+      return { x: TRACK.tx, y: TRACK.ty };
+    } catch (e) {
+      console.warn("[action] look 失败：", e);
+      return false;
+    }
+  };
 
   function applyTracking(core) {
     var now = performance.now();
