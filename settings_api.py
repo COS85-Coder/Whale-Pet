@@ -423,6 +423,38 @@ def probe_ollama(base_url: str) -> dict[str, Any]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 界面开关：和模型配置一样写进 .env，统一由 /api/settings 读、/api/settings/ui 写。
+# 前端不放 localStorage —— 换电脑/清缓存/重装都不会丢，也能在接口里直接查到。
+# --------------------------------------------------------------------------- #
+
+# 前端字段名 -> .env 键名
+UI_BOOL_KEYS: dict[str, str] = {
+    "show_stat_panel": "SHOW_STAT_PANEL",   # 显示状态条（饥饿 / 好感 / 心情）
+    "touch_interactive": "TOUCH_INTERACTIVE",  # 触摸互动（摸头/耳朵/脸/手/肚子/脚）
+}
+# 只有触摸互动默认开；其它开关沿用"没写就是关"
+UI_BOOL_DEFAULTS: dict[str, bool] = {
+    "touch_interactive": True,
+}
+_TRUE_WORDS = ("1", "true", "yes", "on")
+
+
+def _env_bool(key: str, default: bool = False) -> bool:
+    raw = _env_value(key).strip().lower()
+    if not raw:
+        return default
+    return raw in _TRUE_WORDS
+
+
+def _ui_state() -> dict[str, Any]:
+    """默认值见 UI_BOOL_DEFAULTS：没写进 .env 的键按各自默认走（触摸互动默认开）。"""
+    return {
+        name: _env_bool(env_key, UI_BOOL_DEFAULTS.get(name, False))
+        for name, env_key in UI_BOOL_KEYS.items()
+    }
+
+
 def _llm_state() -> dict[str, Any]:
     provider = _current_provider()
     spec = PROVIDERS[provider]
@@ -460,7 +492,45 @@ def _llm_state() -> dict[str, Any]:
 
 @router.get("")
 def get_settings() -> dict[str, Any]:
-    return {"llm": _llm_state(), "models": _models(), "persona": _persona_state()}
+    return {
+        "llm": _llm_state(),
+        "models": _models(),
+        "persona": _persona_state(),
+        "ui": _ui_state(),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 界面开关读写（不需要重启：前端拿到结果立刻切 class，后端只是记账）
+# --------------------------------------------------------------------------- #
+
+class UiSettings(BaseModel):
+    show_stat_panel: bool | None = None
+    touch_interactive: bool | None = None
+
+
+@router.get("/ui")
+def get_ui() -> dict[str, Any]:
+    return {"ok": True, "ui": _ui_state()}
+
+
+@router.post("/ui")
+def save_ui(body: UiSettings) -> dict[str, Any]:
+    updates: dict[str, str] = {}
+    if body.show_stat_panel is not None:
+        updates[UI_BOOL_KEYS["show_stat_panel"]] = "1" if body.show_stat_panel else "0"
+    if body.touch_interactive is not None:
+        updates[UI_BOOL_KEYS["touch_interactive"]] = "1" if body.touch_interactive else "0"
+    if not updates:
+        raise HTTPException(400, "没有需要保存的界面开关")
+
+    try:
+        _write_env(updates)
+    except OSError as exc:
+        raise HTTPException(500, "写入 .env 失败：%s" % exc) from exc
+
+    # 这两个键只有前端读，不用重载 env_loader / llm_client，改完即时可见
+    return {"ok": True, "restart_required": False, "ui": _ui_state()}
 
 
 # --------------------------------------------------------------------------- #
