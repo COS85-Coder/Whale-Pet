@@ -71,10 +71,240 @@ let frontendUrl = '';
 
 /* 走动只对像素皮肤有效：菜单据此把「让她走走」置灰并改文案（Live2D 不做任何位移） */
 function isPixelSkin() {
-  return !!process.env.PET_PIXEL || /[?&]pixel(=|&|$)/.test(frontendUrl || '');
+  return currentSkin === SKIN_SPRITE;
 }
 function walkMenuLabel() {
   return isPixelSkin() ? '🚶 让她走走' : '🚶 让她走走（仅像素皮肤可用）';
+}
+
+// --------------------------------------------------------------------------- //
+// 皮肤（托盘一键切换）
+//   sprite = Q版像素皮（URL 带 ?pixel），live2d = 大鲸鱼（URL 去掉 ?pixel）。
+//   切换 = 重载当前窗口 URL，重载前后把窗口 x/y/width/height 原样放回去，
+//   不重启程序、不动走动/气泡/摸部位/状态条的任何逻辑。
+//   选择写进 .env 的 UI_SKIN（由 /api/settings/ui 落盘）；启动优先级：
+//   PET_PIXEL 环境变量 > UI_SKIN > 默认 live2d。环境变量在时菜单两项置灰。
+// --------------------------------------------------------------------------- //
+
+const SKIN_SPRITE = 'sprite';
+const SKIN_LIVE2D = 'live2d';
+const SKIN_ENV_LOCKED = !!process.env.PET_PIXEL;   // 环境变量优先，且锁死菜单
+let currentSkin = SKIN_LIVE2D;
+let skinSwitching = false;
+let suppressHeightUntil = 0;   // 切换后的一小段时间内压掉页面请求改窗口高度
+
+function skinLabel(skin) {
+  return skin === SKIN_SPRITE ? 'Q版' : 'Live2D';
+}
+
+function envFilePath() {
+  const custom = (process.env.PET_ENV_FILE || '').trim();
+  return custom || path.join(PROJECT_ROOT, '.env');
+}
+
+/** 读 .env 里的 UI_SKIN；没写 / 写坏都回落 live2d。读不到不算错。 */
+function readEnvSkin() {
+  try {
+    const fs = require('node:fs');
+    const file = envFilePath();
+    if (!fs.existsSync(file)) return SKIN_LIVE2D;
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const m = /^\s*UI_SKIN\s*=\s*(.*)$/.exec(line);
+      if (m) {
+        const value = m[1].trim().replace(/^["']|["']$/g, '').toLowerCase();
+        return value === SKIN_SPRITE ? SKIN_SPRITE : SKIN_LIVE2D;
+      }
+    }
+  } catch (err) {
+    console.warn('[skin] 读 UI_SKIN 失败，按 live2d 处理：', err && err.message);
+  }
+  return SKIN_LIVE2D;
+}
+
+/** 启动时定一次皮肤（必须在拼前端 URL、建托盘之前调）。 */
+function resolveSkinAtBoot() {
+  currentSkin = SKIN_ENV_LOCKED ? SKIN_SPRITE : readEnvSkin();
+  console.log(
+    '[skin] 启动皮肤 =', skinLabel(currentSkin),
+    SKIN_ENV_LOCKED ? '(环境变量 PET_PIXEL 指定，菜单置灰)' : `(来自 ${envFilePath()} 的 UI_SKIN)`
+  );
+  return currentSkin;
+}
+
+/** 当前皮肤对应的页面 URL：sprite 带 pixel 参数，live2d 去掉。 */
+function urlForSkin(skin) {
+  const base = frontendUrl || `${BASE_URL}/`;
+  try {
+    const url = new URL(base);
+    if (skin === SKIN_SPRITE) url.searchParams.set('pixel', '1');
+    else url.searchParams.delete('pixel');
+    return url.toString();
+  } catch (err) {
+    console.warn('[skin] URL 解析失败：', err && err.message);
+    return base;
+  }
+}
+
+/** 极简 JSON POST（只用来写 /api/settings/ui），永不 reject。 */
+function postJson(pathname, payload, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    try {
+      const data = Buffer.from(JSON.stringify(payload || {}));
+      const req = http.request(
+        {
+          host: HOST,
+          port: PORT,
+          path: pathname,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': data.length },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (chunk) => { body += chunk; });
+          res.on('end', () => {
+            try { resolve(JSON.parse(body)); } catch { resolve({ ok: res.statusCode === 200, raw: body }); }
+          });
+        }
+      );
+      req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'timeout' }); });
+      req.on('error', (err) => resolve({ ok: false, error: err.message }));
+      req.write(data);
+      req.end();
+    } catch (err) {
+      resolve({ ok: false, error: err && err.message });
+    }
+  });
+}
+
+/** 切换提示：优先托盘气泡，托盘不可用就只留日志（不影响切换本身）。 */
+function skinToast(text) {
+  console.log('[skin] 提示：', text);
+  try {
+    if (tray && !tray.isDestroyed()) {
+      tray.setToolTip(`鲸娘 · ${text}`);
+      tray.displayBalloon({ title: '鲸娘', content: text, iconType: 'info', noSound: true });
+    }
+  } catch (err) {
+    console.warn('[skin] 托盘气泡不可用：', err && err.message);
+  }
+}
+
+function buildSkinSubmenu() {
+  const locked = SKIN_ENV_LOCKED;
+  const items = [
+    {
+      label: 'Q版（Sprite）',
+      type: 'radio',
+      checked: currentSkin === SKIN_SPRITE,
+      enabled: !locked && !skinSwitching,
+      click: () => { applySkin(SKIN_SPRITE); },
+    },
+    {
+      label: 'Live2D',
+      type: 'radio',
+      checked: currentSkin === SKIN_LIVE2D,
+      enabled: !locked && !skinSwitching,
+      click: () => { applySkin(SKIN_LIVE2D); },
+    },
+  ];
+  if (locked) {
+    items.push(
+      { type: 'separator' },
+      { label: '当前由环境变量 PET_PIXEL 指定', enabled: false }
+    );
+  }
+  return { label: '🎨 皮肤', submenu: items };
+}
+
+/**
+ * 切皮肤：记 rect → 落盘设置 → 重载 URL → 把 rect 放回去。
+ * try/finally 保证 busy 一定复位；任何一步失败都停留在"上一套可用状态"。
+ */
+async function applySkin(next) {
+  if (next !== SKIN_SPRITE && next !== SKIN_LIVE2D) return;
+  if (SKIN_ENV_LOCKED) {
+    console.warn('[skin] 环境变量 PET_PIXEL 生效中，忽略切换请求');
+    return;
+  }
+  if (skinSwitching) {
+    console.warn('[skin] 上一次切换还没结束，忽略本次请求');
+    return;
+  }
+  if (next === currentSkin) return;
+
+  skinSwitching = true;
+  refreshTrayMenu();                       // 立刻反映"切换中"（菜单项暂灰）
+  const startedAt = Date.now();
+  const from = currentSkin;
+  try {
+    const before = win && !win.isDestroyed() ? win.getBounds() : null;
+    skinToast(`正在切换到${skinLabel(next)}…`);
+
+    const saved = await postJson('/api/settings/ui', { skin: next });
+    if (!saved || saved.ok !== true) {
+      console.warn('[skin] 写入设置失败（不影响本次切换）：', saved && (saved.error || saved.raw));
+    }
+
+    currentSkin = next;
+    const target = urlForSkin(next);
+    frontendUrl = target;                  // 之后重启后端等路径重载也用这套皮肤
+
+    if (win && !win.isDestroyed()) {
+      suppressHeightUntil = Date.now() + 3000;
+      await new Promise((resolve) => {
+        let settled = false;
+        const settle = () => { if (settled) return; settled = true; clearTimeout(timer); resolve(); };
+        const timer = setTimeout(settle, 15000);
+        win.webContents.once('did-finish-load', settle);
+        win.loadURL(target).catch((err) => {
+          console.warn('[skin] 页面重载失败：', err && err.message);
+          settle();
+        });
+      });
+      suppressHeightUntil = Date.now() + 3000;
+      if (before) safeSetBounds(before);   // 位置/尺寸原样放回
+      if (!win.isVisible()) win.show();
+    }
+
+    const after = win && !win.isDestroyed() ? win.getBounds() : null;
+    console.log(
+      `[skin] ${skinLabel(from)} → ${skinLabel(next)} 完成：url=${target}` +
+      ` rect=${after ? `${after.x},${after.y},${after.width}x${after.height}` : 'n/a'}` +
+      ` 耗时=${Date.now() - startedAt}ms`
+    );
+    skinToast(`已切换到${skinLabel(next)}`);
+  } catch (err) {
+    console.error('[skin] 切换失败，保持原皮肤：', err && err.message);
+    currentSkin = from;
+    skinToast('切换皮肤失败');
+  } finally {
+    skinSwitching = false;
+    suppressHeightUntil = Date.now() + 1500;
+    refreshTrayMenu();
+  }
+}
+
+// 调试入口：只有开了调试端口（PET_DEBUG_PORT）才挂，验收脚本据此走托盘菜单同一条 applySkin。
+// 正常运行时 globalThis 上没有这个东西。
+if (process.env.PET_DEBUG_PORT) {
+  globalThis.__petSkin = {
+    apply: (skin) => applySkin(skin),
+    state: () => {
+      let bounds = null;
+      try { bounds = win && !win.isDestroyed() ? win.getBounds() : null; } catch { bounds = null; }
+      return { current: currentSkin, label: skinLabel(currentSkin), url: frontendUrl, locked: SKIN_ENV_LOCKED, busy: skinSwitching, bounds, visible: !!(win && !win.isDestroyed() && win.isVisible()) };
+    },
+    menu: () => {
+      const sub = buildSkinSubmenu();
+      return {
+        label: sub.label,
+        items: sub.submenu.map((it) => ({
+          label: it.label, type: it.type || 'normal', enabled: it.enabled !== false, checked: !!it.checked,
+        })),
+      };
+    },
+  };
 }
 let backendEnsurePromise = null;
 let quitting = false;
@@ -390,9 +620,9 @@ function startFrontendServer() {
          页面据此不挂 petDebugHunger 之类的调试入口。 */
       const devSuffix = app.isPackaged ? '' : '?dev=1';
       /* 像素分支入口：窗口是无边框的，没法手打 ?pixel，
-         所以给一个环境变量开关：PET_PIXEL=1 npm start → 直接加载像素版。
-         不设这个变量时拼出来的 URL 和以前完全一样。 */
-      const pixelSuffix = process.env.PET_PIXEL ? (devSuffix ? '&pixel' : '?pixel') : '';
+         所以像素皮肤（环境变量 PET_PIXEL，或设置里 ui.skin = sprite）时拼上 pixel 参数。
+         Live2D 时拼出来的 URL 和以前完全一样。 */
+      const pixelSuffix = currentSkin === SKIN_SPRITE ? (devSuffix ? '&pixel=1' : '?pixel=1') : '';
       frontendUrl = `http://${HOST}:${address.port}/${devSuffix}${pixelSuffix}`;
       console.log('[frontend] 本地页面服务就绪：', frontendUrl, devSuffix ? '(dev)' : '(prod)');
       resolve(frontendUrl);
@@ -649,6 +879,7 @@ function refreshTrayMenu() {
         win.webContents.send('pet:walk');
       },
     },
+    buildSkinSubmenu(),
     {
       label: '👻 隐藏 / 显示桌宠',
       click: () => {
@@ -904,6 +1135,7 @@ function buildContextMenu() {
         win.webContents.send('pet:walk');
       },
     },
+    buildSkinSubmenu(),
     {
       label: '👻 隐藏 / 显示桌宠',
       click: () => {
@@ -1079,6 +1311,12 @@ ipcMain.on('backend:restart', async () => {
 
 ipcMain.on('win:set-height', (_evt, want) => {
   if (!win || win.isDestroyed()) return;
+  // 刚切完皮肤：页面自己会请求 940 / 800，会跟"切换前后 rect 不变"打架。
+  // 这里短暂压掉这条通道（只影响高度，渲染/气泡/走动都不碰）。
+  if (Date.now() < suppressHeightUntil) {
+    console.log('[skin] 切换后 3s 内忽略页面改高度请求：', want);
+    return;
+  }
   // 变身大鲸鱼时页面会请求更高的窗口（requestWindowHeight）。
   // 早期这里有一道 `if (!process.env.PET_WINDOWED) return;` 的守卫，
   // 但全工程没有任何地方设置这个变量 —— 等于这条通道永远空转，
@@ -1174,6 +1412,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    resolveSkinAtBoot();   // 皮肤要在拼前端 URL / 建托盘之前定下来
     createWindow();
     createTray();          // 托盘是穿透死锁之外的唯一退路
     await loadApp();

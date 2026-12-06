@@ -439,6 +439,16 @@ UI_BOOL_DEFAULTS: dict[str, bool] = {
 }
 _TRUE_WORDS = ("1", "true", "yes", "on")
 
+# 界面枚举项：皮肤（托盘菜单「皮肤」用，sprite = Q版像素皮，live2d = Live2D 皮）
+UI_SKIN_KEY = "UI_SKIN"
+UI_SKIN_CHOICES = ("sprite", "live2d")
+UI_SKIN_DEFAULT = "live2d"
+
+
+def _env_skin() -> str:
+    raw = _env_value(UI_SKIN_KEY).strip().lower()
+    return raw if raw in UI_SKIN_CHOICES else UI_SKIN_DEFAULT
+
 
 def _env_bool(key: str, default: bool = False) -> bool:
     raw = _env_value(key).strip().lower()
@@ -448,11 +458,16 @@ def _env_bool(key: str, default: bool = False) -> bool:
 
 
 def _ui_state() -> dict[str, Any]:
-    """默认值见 UI_BOOL_DEFAULTS：没写进 .env 的键按各自默认走（触摸互动默认开）。"""
-    return {
+    """默认值见 UI_BOOL_DEFAULTS：没写进 .env 的键按各自默认走（触摸互动默认开）。
+
+    skin 是枚举不是布尔，单独合并进来（没写 / 写了非法值都回落 live2d）。
+    """
+    state: dict[str, Any] = {
         name: _env_bool(env_key, UI_BOOL_DEFAULTS.get(name, False))
         for name, env_key in UI_BOOL_KEYS.items()
     }
+    state["skin"] = _env_skin()
+    return state
 
 
 def _llm_state() -> dict[str, Any]:
@@ -507,6 +522,7 @@ def get_settings() -> dict[str, Any]:
 class UiSettings(BaseModel):
     show_stat_panel: bool | None = None
     touch_interactive: bool | None = None
+    skin: str | None = Field(None, max_length=16)   # "sprite" | "live2d"
 
 
 @router.get("/ui")
@@ -521,6 +537,11 @@ def save_ui(body: UiSettings) -> dict[str, Any]:
         updates[UI_BOOL_KEYS["show_stat_panel"]] = "1" if body.show_stat_panel else "0"
     if body.touch_interactive is not None:
         updates[UI_BOOL_KEYS["touch_interactive"]] = "1" if body.touch_interactive else "0"
+    if body.skin is not None:
+        skin = body.skin.strip().lower()
+        if skin not in UI_SKIN_CHOICES:
+            raise HTTPException(400, "skin 只能是 %s" % " / ".join(UI_SKIN_CHOICES))
+        updates[UI_SKIN_KEY] = skin
     if not updates:
         raise HTTPException(400, "没有需要保存的界面开关")
 
