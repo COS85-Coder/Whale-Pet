@@ -1,41 +1,27 @@
-# QQ Live2D Pet · 鲸娘
+# 鲸娘桌宠 · Whale-Pet
 
-> **Live2D 模型素材版权：**由 B站 UP主【六青】、【神宫凉子】等联合创作，遵循 **CC BY-NC-SA 4.0** 协议开源。
-> 禁止商业售卖，感谢画师太太们的用爱发电！二次分发请保留署名与协议。
+一只住在桌面上的 AI 桌宠。透明置顶、鼠标可穿透，会说话、会被摸、听得懂指令，
+Live2D 和 Q版两套皮肤随时切换。
 
+![Q版皮肤的四套姿态素材：三分侧 / 走左 / 走右 / 背面](docs/pixel-poses.png)
 
-> **<span style="color:#d0021b">⚠️ 开源仓库只包含桌宠外壳框架：`static/models/` 已被 `.gitignore` 屏蔽，仓库里没有任何 Live2D 模型。内测安装包按画师授权（CC BY-NC-SA 4.0）附带模型，仅限个人使用、禁止商用。</span>**
+## 这是什么
 
-> **<span style="color:#d0021b">🔒 `static/models/` 整个目录已被 `.gitignore` 物理屏蔽（含「大鲸鲸」「小鲸鲸」两套私人模型），永远不会被提交到任何公共仓库。</span>**
+| 能力 | 实现 |
+|---|---|
+| 桌面常驻 | Electron 透明无边框窗，setIgnoreMouseEvents 穿透，托盘常驻 |
+| 两套皮肤 | Live2D 与 Q版 sprite 共用一套动作接口，托盘一键切，写进 .env 重启保持 |
+| 气泡对话 | 接任意 OpenAI 兼容接口，回复显示在头顶气泡，限 30 字、按字数停留、换段不叠字 |
+| 被摸有反应 | 头/耳/脸/手/身/脚六区命中，各一套台词，3s / 30s 冷却 |
+| 按指令做动作 | 关键词直连 walk / stop / sleep / wake / look；做不到的动作由提示词硬约束拒绝，不瞎编 |
+| 带情绪 | SQLite 存五个连续数值（效价 / 唤醒 / 支配感 / 饥饿 / 好感），随时间指数衰减 |
+| 接 QQ | NapCat（OneBot 11）+ 官方 Bot（Ed25519 验签），可同时开 |
+| 免装 Python | 后端 PyInstaller 打成 exe，随安装包分发 |
 
-把一只「有情绪的鲸娘」接到 QQ 上：她记得你对她的好，会饿、会累、会闹小脾气，
-心情变化会写在脸上（驱动本地 Live2D 模型做表情和动作），而不是每次回复都像换了个人。
+技术栈：Electron · PIXI.js · pixi-live2d-display · Live2D Cubism · Python · FastAPI · SQLite
 
-> 一个可以接入 QQ 聊天、具备情绪数值状态机、并能驱动本地 Live2D 模型做出对应动作的桌宠系统。
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
-![Live2D](https://img.shields.io/badge/Live2D-Cubism%204-ff69b4)
-
-> **开发状态**：功能已冻结，36 项离线测试全绿；正在等待真实 NapCat / 官方 Bot / VTS 环境联调。
-
-## 项目亮点
-
-- **真的会变的情绪**：五个连续数值（效价 / 唤醒 / 支配感 / 饥饿 / 好感）存在 SQLite 里，
-  按指数曲线随时间衰减——离线四小时回来，她是真的饿，不是装的。
-- **说话受数值约束**：心情、饥饿、好感会被拼进 System Prompt，同时模型给的情绪标签
-  还要过一道"数值否决"（饿扁了就装不出开心）。
-- **本地 Live2D 渲染**：模型和三个前端库都随仓库下发，断网也能出画面；
-  情绪 → 表情、动作 → 动作组，喂饭会张嘴。
-- **两条 QQ 通道**：本地 NapCat（OneBot 11）+ 腾讯官方 Bot（Ed25519 验签、被动回复），
-  `BOT_PROVIDER=both` 可同时开，互不干扰。
-- **严格防死循环**：自身消息过滤、白名单、@/叫名字触发、限流、SQLite 原子幂等，
-  全部收在一个 Guard 里，任何通道进来的消息都得过这层。
-- **跨平台**：Windows / macOS / Linux 都能跑，纯 Python + 一个静态页面，不需要 Node。
-- **不硬编码密钥**：Key、AppSecret、群号全走 `.env`，`.env` 在 `.gitignore` 里。
-
----
+> 现在仍在迭代桌面端皮肤、气泡对话与触摸交互。Windows 用户可直接用内置后端的
+> 安装包，无需 Python 环境；从源码跑见下方「快速开始」。
 
 ## 目录
 
@@ -1160,6 +1146,11 @@ haru 的文件名（F01~F08）比模型里的名字（f00~f07）大 1，改映�
 ---
 
 ## 致谢
+
+> **Live2D 模型素材版权**：由 B站 UP主【六青】、【神宫凉子】等联合创作，
+> 遵循 CC BY-NC-SA 4.0 协议开源。禁止商业售卖，二次分发请保留署名与协议。
+> 本仓库不含任何 Live2D 模型文件（static/models/ 已被 .gitignore 屏蔽），
+> 内测安装包按画师授权附带模型，仅限个人使用、禁止商用。
 
 > **<span style="color:#d0021b">视觉亲妈（模型素材作者 · 置顶致谢）</span>**
 >
