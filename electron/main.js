@@ -66,6 +66,10 @@ let win = null;
 let rendererAlive = true;   // 渲染进程是否还活着（false 时不要再往页面 send）
 let tray = null;
 let backendChild = null;     // 只有我们自己拉起来的才负责关掉
+/* spawn 出来到"认领"之间还有 1.2 秒空窗（见 spawnBundledBackend / spawnBackendWith 的
+   setTimeout），这期间 backendChild 还是 null。若此时退出，进程就漏了 —— 所以 spawn
+   成功立刻进这个集合，认领或失败时再移出。集合里的都是我们自己拉起来的。 */
+const pendingBackends = new Set();
 let frontendServer = null;
 let frontendUrl = '';
 
@@ -376,19 +380,23 @@ function spawnBundledBackend(exe) {
       resolve({ ok: false, error: String(err) });
       return;
     }
+    pendingBackends.add(child);   // 先记上：1.2 秒空窗里退出也不会漏杀
     let settled = false;
     const fail = (err) => {
       if (settled) return;
       settled = true;
+      pendingBackends.delete(child);
       resolve({ ok: false, error: String(err) });
     };
     child.on('error', fail);
     child.on('exit', (code) => {
+      pendingBackends.delete(child);   // 自己退了就不用再管
       if (code !== 0 && code !== null) fail(`内置后端退出，code=${code}`);
     });
     setTimeout(() => {
       if (settled) return;
       settled = true;
+      pendingBackends.delete(child);   // 已认领，交给 backendChild 管
       backendChild = child;
       resolve({ ok: true, child });
     }, 1200);
@@ -422,20 +430,24 @@ function spawnBackendWith(exe) {
       resolve({ ok: false, error: String(err) });
       return;
     }
+    pendingBackends.add(child);   // 先记上：1.2 秒空窗里退出也不会漏杀
     let settled = false;
     const fail = (err) => {
       if (settled) return;
       settled = true;
+      pendingBackends.delete(child);
       resolve({ ok: false, error: String(err) });
     };
     child.on('error', fail);        // 比如没装 python，这里会 ENOENT
     child.on('exit', (code) => {
+      pendingBackends.delete(child);   // 自己退了就不用再管
       if (code !== 0 && code !== null) fail(`后端进程退出，code=${code}`);
     });
     // spawn 成功与否要等一下才知道（ENOENT 是异步的）
     setTimeout(() => {
       if (settled) return;
       settled = true;
+      pendingBackends.delete(child);   // 已认领，交给 backendChild 管
       backendChild = child;
       resolve({ ok: true, child });
     }, 1200);
@@ -448,6 +460,8 @@ function spawnBackendWith(exe) {
  *   没活着 → 依次试 python / py / python3 拉起来，等 /healthz 200
  */
 async function ensureBackend() {
+  // 正在退出就别再拉新的：否则 stopBackend() 刚杀完，这里又把后端拉回来
+  if (quitting || quitOnce) return { ok: false, spawned: false };
   if (await pingBackend()) {
     console.log('[backend] 已在运行：', BASE_URL);
     return { ok: true, spawned: false };
@@ -465,7 +479,8 @@ async function ensureBackend() {
         return { ok: true, spawned: true };
       }
       console.log('[backend] 内置后端起来了但 /healthz 不通，改用 Python 再试');
-      try { res.child.kill(); } catch { /* ignore */ }
+      try { killPid(res.child.pid, '启动未就绪的后端'); } catch { /* ignore */ }
+      pendingBackends.delete(res.child);
       backendChild = null;
     } else {
       console.log('[backend] 内置后端启动失败：', res.error);
@@ -485,7 +500,8 @@ async function ensureBackend() {
       return { ok: true, spawned: true };
     }
     console.log(`[backend] ${exe} 起来了但 /healthz 一直不通，换个试试`);
-    try { res.child.kill(); } catch { /* ignore */ }
+    try { killPid(res.child.pid, '启动未就绪的后端'); } catch { /* ignore */ }
+      pendingBackends.delete(res.child);
     backendChild = null;
   }
   return { ok: false, spawned: false };
@@ -501,6 +517,7 @@ function ensureBackendOnce() {
 function startBackendInBackground() {
   ensureBackendOnce().then((res) => {
     if (res.ok) return;
+    if (quitting || quitOnce) return;   // 正在退出，别再重试拉起
     console.warn('[backend] 启动未成功，5 秒后重试；前端和模型继续运行');
     const timer = setTimeout(startBackendInBackground, 5000);
     if (timer.unref) timer.unref();
@@ -630,15 +647,40 @@ function startFrontendServer() {
   });
 }
 
+/**
+ * 关掉我们自己拉起来的后端。
+ *   · Windows 上用 taskkill /PID <pid> /T /F 整棵树杀 —— PyInstaller 打出来的
+ *     pet-backend.exe 是"引导器 + 真正的服务进程"两层，child.kill() 只做
+ *     TerminateProcess 打掉引导器，服务进程会漏下来继续占着 8080。
+ *   · pendingBackends 里是刚 spawn、还没被认领（1.2 秒空窗期）的子进程，一起杀。
+ *   · backendChild 和 pendingBackends 都空 → 说明后端是外部已在跑的，一根手指都不碰。
+ */
 function stopBackend() {
-  if (!backendChild) return;
-  try {
-    backendChild.kill();
-    console.log('[backend] 已关闭我们拉起的后端进程');
-  } catch (err) {
-    console.log('[backend] 关闭失败：', err);
+  const targets = [];
+  if (backendChild && backendChild.pid) targets.push([backendChild.pid, '我们拉起的后端']);
+  for (const child of pendingBackends) {
+    if (child && child.pid) targets.push([child.pid, '刚拉起、尚未认领的后端']);
   }
+  if (!targets.length) return;          // 外部后端：不杀
+
+  for (const [pid, why] of targets) killPid(pid, why);
   backendChild = null;
+  pendingBackends.clear();
+}
+
+/* 退出路径统一入口：before-quit / will-quit / session-end / quitApp 都会调，
+   用 quitOnce 防重入，避免同一个 pid 被 taskkill 打好几遍。 */
+let quitOnce = false;
+function stopBackendForQuit() {
+  if (quitOnce) return;
+  // 没有我们拉起的后端就什么都不做，也不上锁 —— 否则"根本没后端时的一次退出尝试"
+  // 会把锁留住，之后真正退出反而被杀软逻辑跳过（ready 之前调 app.quit() 不生效就会踩到）。
+  if (!backendChild && pendingBackends.size === 0) return;
+  quitOnce = true;
+  stopBackend();
+  // 退出若被打断（进程还活着），3 秒后解锁，保证下一次退出照样能杀
+  const unlock = setTimeout(() => { quitOnce = false; }, 3000);
+  if (unlock.unref) unlock.unref();
 }
 
 /** 谁在监听 PORT？返回 pid 列表（Windows 用 netstat 反查，兼容"后端是别处拉起的"）。 */
@@ -665,10 +707,17 @@ function pidsListeningOn(port) {
 function killPid(pid, why) {
   try {
     if (process.platform === 'win32') {
-      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
-    } else {
-      process.kill(Number(pid), 'SIGTERM');
+      // /T = 连子进程一起，/F = 强制。PyInstaller 的引导器/服务进程必须整棵树打掉
+      const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, encoding: 'utf8' });
+      if (r.status === 0) {
+        console.log(`[backend] 已结束 pid ${pid}（${why}）`);
+      } else {
+        const detail = ((r.stderr || '') + (r.stdout || '')).trim() || `taskkill exit=${r.status}`;
+        console.log(`[backend] 结束 pid ${pid} 失败（${why}）：`, detail);
+      }
+      return;
     }
+    process.kill(Number(pid), 'SIGTERM');
     console.log(`[backend] 已结束 pid ${pid}（${why}）`);
   } catch (err) {
     console.log(`[backend] 结束 pid ${pid} 失败：`, err && err.message);
@@ -682,9 +731,7 @@ function killPid(pid, why) {
  */
 async function restartBackend() {
   console.log('[backend] 后端正在重启…');
-  const ours = backendChild && backendChild.pid;
-  if (ours) killPid(ours, '我们拉起的后端');
-  stopBackend();
+  stopBackend();          // 已含 taskkill /T 树杀 + 空窗期子进程，不用再单独 killPid 一遍
 
   // 等一小会儿，让端口真正释放
   await sleep(400);
@@ -925,7 +972,7 @@ function setPassthrough(ignore) {
 
 function quitApp() {
   quitting = true;
-  stopBackend();
+  stopBackendForQuit();   // 与 before-quit / will-quit / session-end 共用防重入
   app.quit();
 }
 
@@ -1498,12 +1545,25 @@ if (!gotLock) {
     if (process.platform !== 'darwin' && quitting) app.quit();
   });
 
+  /* 退出兜底：四条退出路径（托盘退出 / Ctrl+Alt+Q / 系统注销关机 / 窗口关闭后 app.quit）
+     最终都会落到这里，stopBackendForQuit 自带 quitOnce 防重入。 */
+  app.on('before-quit', () => {
+    quitting = true;              // 让 ensureBackend / 重试循环立刻收手
+    stopBackendForQuit();
+  });
+
+  // Windows 注销 / 关机：Electron 只在 Windows 上派发 session-end，走不到 will-quit
+  app.on('session-end', () => {
+    console.log('[app] 系统注销/关机，正在收尾后端');
+    stopBackendForQuit();
+  });
+
   app.on('will-quit', () => {
     const { globalShortcut } = require('electron');
     globalShortcut.unregisterAll();
     if (passthroughMachine) { passthroughMachine.destroy(); passthroughMachine = null; }
     if (frontendServer) { try { frontendServer.close(); } catch { /* ignore */ } frontendServer = null; }
-    stopBackend();
+    stopBackendForQuit();
   });
 }
 
