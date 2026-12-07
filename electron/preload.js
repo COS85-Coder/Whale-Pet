@@ -661,6 +661,12 @@ ipcRenderer.on('win:passthrough-state', (_evt, locked) => {
   refreshHover();
 });
 
+// 游戏模式：主进程托盘勾选 → 原样转成页面认得的 pet-shell 消息，
+// 页面只负责切 body 的 class，这里不碰任何显隐/穿透逻辑。
+ipcRenderer.on('game:mode', (_evt, on) => {
+  window.postMessage({ source: 'pet-shell', type: 'game-mode', action: on ? 'on' : 'off' }, '*');
+});
+
 contextBridge.exposeInMainWorld('petDesktop', {
   isElectron: true,
   // 页面用于摸摸头前置拦截：自动穿透和手动强制穿透时都禁止触发。
@@ -690,6 +696,8 @@ contextBridge.exposeInMainWorld('petDesktop', {
     ipcRenderer.send('win:ui-lock', inputLocked);   // 主进程据此上/下 ui hold
     refreshHover();
   },
+  // 游戏模式状态回告：页面（localStorage 才是真相）→ 主进程，用来对齐托盘勾选
+  reportGameMode: (on) => ipcRenderer.send('game:state', !!on),
   openExternal: (url) => ipcRenderer.send('shell:open-external', String(url || '')),
   // 主进程广播的"正在拖窗口"状态：true = 拖起来了（页面立刻哭），false = 松手了
   onCry: (cb) => {

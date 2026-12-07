@@ -881,6 +881,13 @@ function refreshTrayMenu() {
     },
     buildSkinSubmenu(),
     {
+      // 游戏模式：只留角色和气泡，控件全藏；ESC 也能退（页面里接的）
+      label: '🎮 游戏模式',
+      type: 'checkbox',
+      checked: gameMode,
+      click: (item) => setGameMode(item.checked),
+    },
+    {
       label: '👻 隐藏 / 显示桌宠',
       click: () => {
         if (!win) return;
@@ -1096,6 +1103,33 @@ function togglePassthrough() {
 ipcMain.on('win:toggle-passthrough', () => togglePassthrough());
 
 // --------------------------------------------------------------------------- //
+// 游戏模式                                                                     //
+//   页面只切 body.game-mode（CSS 负责把控件 display:none），主进程这边只做三件事：
+//   ① 托盘/右键菜单勾选 → 发 game:mode ② 记住当前值给菜单用
+//   ③ 收页面回告的 game:state（ESC 退出、重启恢复都会回告），把勾选对齐。
+//   持久化在页面的 localStorage（pet.gameMode），主进程不落盘、不碰任何穿透逻辑。 //
+// --------------------------------------------------------------------------- //
+let gameMode = false;
+
+function setGameMode(on) {
+  gameMode = !!on;
+  if (win && !win.isDestroyed()) {
+    try { win.webContents.send('game:mode', gameMode); } catch { /* 渲染层还没起来 */ }
+  }
+  refreshTrayMenu();   // 勾选状态要立刻反映到托盘
+  console.log('[game-mode] ->', gameMode ? 'ON（只留角色与气泡）' : 'OFF');
+}
+
+// 页面是状态的真相来源：启动恢复、勾选、ESC 退出都会回告到这里
+ipcMain.on('game:state', (_evt, on) => {
+  const want = !!on;
+  if (want === gameMode) return;      // 菜单点下去的回声，不重复处理
+  gameMode = want;
+  refreshTrayMenu();
+  console.log('[game-mode] 渲染层同步 ->', gameMode ? 'ON' : 'OFF');
+});
+
+// --------------------------------------------------------------------------- //
 // 右键菜单：搬到主进程                                                            //
 //   为什么不在渲染层自己画：元素一旦带上 -webkit-app-region: drag，那片区域的    //
 //   所有指针事件就会被窗口管理器吞掉，页面根本收不到 contextmenu。               //
@@ -1136,6 +1170,13 @@ function buildContextMenu() {
       },
     },
     buildSkinSubmenu(),
+    {
+      // 游戏模式：只留角色和气泡，控件全藏；ESC 也能退（页面里接的）
+      label: '🎮 游戏模式',
+      type: 'checkbox',
+      checked: gameMode,
+      click: (item) => setGameMode(item.checked),
+    },
     {
       label: '👻 隐藏 / 显示桌宠',
       click: () => {

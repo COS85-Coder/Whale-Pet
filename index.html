@@ -195,6 +195,24 @@
   .pet-icon-dock .mini-btn { font-size: 15px; }
   .pet-icon-dock button:hover { background: #fff; transform: scale(1.06); }
 
+  /* ================= 游戏模式：只留角色与气泡 =================
+     body.game-mode 时把全部控件 display:none，DOM 一个不删、逻辑不动；
+     #bubble-layer（头顶气泡）与 #sticker-layer 不在清单里，保持原样。
+     勾选入口在托盘 / 右键菜单，退出兜底是 ESC（控件全藏了，只剩键盘）。 */
+  body.game-mode #settings-overlay,
+  body.game-mode #pet-bottom,
+  body.game-mode #stat-panel,
+  body.game-mode #pet-icon-dock,
+  body.game-mode #action-dock,
+  body.game-mode #expr-dock,
+  body.game-mode #chat-panel,
+  body.game-mode #passthrough-lock,
+  body.game-mode .pet-lock,
+  body.game-mode .electron-close,
+  body.game-mode .drag-pill {
+    display: none !important;
+  }
+
   /* 开源版 UI 兜底：宠物区不再显示旧的大按钮/旧状态栏；聊天区是唯一状态入口。 */
   #pet-bottom button:not(.chat-fab), #pet-bottom .feed-btn, #pet-bottom .switch-btn, #pet-bottom .drag-pill,
   #pet-bottom .stat-panel, .pet-panel .stat-panel, .pet-panel #stat-panel,
@@ -8759,6 +8777,58 @@ function getPetRectRaw() {
       });
     }
   }
+
+  /* ================= 游戏模式 =================
+     勾选在托盘 / 右键菜单（主进程 game:mode）→ 这里只切 body 的 class，
+     显隐交给上面的 CSS，DOM 不删、扫描/皮肤/穿透逻辑不碰。
+     状态存 localStorage（pet.gameMode），启动时读回来并回告主进程，
+     让托盘勾选状态和页面真实状态对上。
+     退出兜底只有 ESC —— 控件全被藏起来了，键盘是唯一退路，别省这条。 */
+  var GAME_MODE_KEY = 'pet.gameMode';
+
+  function isGameModeOn() {
+    return document.body.classList.contains('game-mode');
+  }
+
+  function applyGameMode(on, opts) {
+    var want = !!on;
+    document.body.classList.toggle('game-mode', want);
+    if (!(opts && opts.silent)) {
+      try { localStorage.setItem(GAME_MODE_KEY, want ? '1' : '0'); } catch (e) { /* 无痕模式就算了 */ }
+      var d = window.petDesktop;
+      if (d && typeof d.reportGameMode === 'function') d.reportGameMode(want);
+    }
+    console.info('[game-mode]', want ? 'ON（只留角色与气泡）' : 'OFF');
+  }
+  window.petGameMode = applyGameMode;   // 调试/自检用，和 window.petReset 一个路子
+
+  // 主进程勾选托盘 → preload 转成 postMessage({source:'pet-shell', type:'game-mode'})
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || d.source !== 'pet-shell' || d.type !== 'game-mode') return;
+    applyGameMode(d.action !== 'off');
+  });
+
+  // ESC 退出游戏模式：capture 阶段先拦，别让它再去关聊天面板
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape' && ev.key !== 'Esc') return;
+    if (!isGameModeOn()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    applyGameMode(false);
+  }, true);
+
+  // 启动同步：读 localStorage → 应用到 body → 回报主进程（托盘勾选据此对齐）
+  (function initGameMode() {
+    var saved = false;
+    try { saved = localStorage.getItem(GAME_MODE_KEY) === '1'; } catch (e) { saved = false; }
+    if (saved) {
+      document.body.classList.add('game-mode');
+      console.info('[game-mode] 启动恢复 -> ON（只留角色与气泡）');
+    }
+    var d = window.petDesktop;
+    if (d && typeof d.reportGameMode === 'function') d.reportGameMode(saved);
+  })();
 
   // 4) 大模式监听已删除：主进程那条 win:large-mode 链整条废弃（全屏锁定模式不再存在），
   //    pet-full / pet-zoom-large 现在只由 syncZoomMode 在启动时固定设置。
