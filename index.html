@@ -8527,7 +8527,9 @@ function getPetRectRaw() {
   var pixelBounce = 0;            // 点击后 1 → 0，弹一下
   var pixelFlipX = false;         // 镜像：朝左/朝右共用同一套帧
   var pixelPlayTimer = null;
-  var pixelPointerX = null;       // 最后一次指针位置（决定朝哪边走）
+  var pixelPointerX = null;       // 最后一次指针位置（窗口内容区 CSS 坐标，只当"目标 x"的一种来源）
+  var pixelPointerScreenX = null; // 同一个指针的屏幕坐标：窗口自己走开之后它仍然指着同一个目标
+  var pixelAimOverrideX = null;   // 验收用：钉住目标 x（内容区 CSS），null = 走自动判定
 
   /* ---------- 像素版状态机：stand → turn → walk →（flip 时）turn + turnback → stand ---------- */
   var PIXEL_TURN_MS = 80;         // 转身每帧 80ms
@@ -8801,14 +8803,52 @@ function getPetRectRaw() {
     // 不再随机走动：默认一直站着，只有点击 / 托盘「让她走走」才触发
   }
 
-  /* 朝鼠标那一侧走：拿最后一次指针位置跟宠物中心比 */
-  function pixelWalkDirTowardMouse() {
-    var cx = window.innerWidth / 2;
-    if (model) cx = model.position.x / STAGE_MULT;
-    var mx = pixelPointerX;
-    if (!isFinitePositive(mx)) mx = window.innerWidth / 2;
-    if (Math.abs(mx - cx) < 2) return pixelFlipX ? -1 : 1;
-    return mx < cx ? -1 : 1;
+  /* 数值判断要连 null 一起挡：isFinite(null) 是 true（Number(null) === 0），
+     只写 isFinite(x) 会让"还没指针"被当成"目标在 x=0"，方向直接判反 */
+  function isNum(v) { return typeof v === "number" && isFinite(v); }
+
+  /* 目标 x（窗口内容区 CSS 坐标）：先看验收钉死的值，再看真指针的屏幕坐标，
+     最后退回窗口内最后一次指针位置。都拿不到就返回 null = 不知道目标在哪 */
+  function pixelAimXCss() {
+    if (isNum(pixelAimOverrideX)) return pixelAimOverrideX;
+    if (isNum(pixelPointerScreenX) && isNum(window.screenX)) {
+      return pixelPointerScreenX - window.screenX;   // 屏幕坐标 → 内容区坐标
+    }
+    if (isFinitePositive(pixelPointerX)) return pixelPointerX;
+    return null;
+  }
+
+  /* 目标贴在身上 / 根本不知道目标时，朝屏幕空余大的那侧走。
+     这条兜底过去拿 pixelFlipX（朝向）当符号，方向就被朝向带偏了 —— 现在只看空间。 */
+  function pixelRoomDir() {
+    var sx = isNum(window.screenX) ? window.screenX : 0;
+    var ww = isFinitePositive(window.innerWidth) ? window.innerWidth : 0;
+    var avail = (window.screen && isFinitePositive(window.screen.availWidth)) ? window.screen.availWidth : 1920;
+    var roomLeft = Math.max(0, sx);
+    var roomRight = Math.max(0, avail - (sx + ww));
+    return roomRight >= roomLeft ? 1 : -1;
+  }
+
+  /* 走动方向只由"目标 x 减宠物中心"决定：目标在右就是 +1，与当前朝向、scale.x 的符号无关。
+     两边都换算到舞台单位再比，避免 STAGE_MULT 乘错一次就整整偏一半。 */
+  function pixelWalkDirTowardX(targetCssX) {
+    var cx = pixelBounds().w / 2;                       // 宠物恒在窗口水平中线
+    if (model && model.position && isNum(model.position.x)) cx = model.position.x;
+    if (isNum(targetCssX)) {
+      var d = targetCssX * STAGE_MULT - cx;
+      if (Math.abs(d) >= 2) return d > 0 ? 1 : -1;
+    }
+    return pixelRoomDir();
+  }
+
+  /* 朝向只描述"现在脸朝哪边"：方向真的变了才改，改的同时同步镜像。
+     绝不反过来写 pixelWalk.dir —— 那是"朝向带偏移动方向"的老病根。 */
+  function pixelSetFacing(dir) {
+    var next = dir < 0 ? -1 : 1;
+    var changed = pixelFacing !== next;
+    pixelFacing = next;
+    pixelFlipX = next < 0;
+    return changed;
   }
 
   /* 唯一入口：方向没变就直接走；方向变了才播转身（同方向连续走不重播 turn）
@@ -8817,14 +8857,14 @@ function getPetRectRaw() {
     if (!PIXEL_MODE) return false;                      // Live2D：拒绝一切走动请求
     if (!model || !model.__pixel) return false;
     if ((pixelState === "turn" || pixelState === "turnback") && pixelTurnToken) return false;   // 真的在转身才不打断
-    if (dir !== -1 && dir !== 1) dir = pixelWalkDirTowardMouse();
+    if (dir !== -1 && dir !== 1) dir = pixelWalkDirTowardX(pixelAimXCss());
     over = over || {};
     pixelClearTimer();
     if (pixelFacing === dir) { pixelBeginWalk(dir, over); return true; }
     pixelSetState("turn");
-    pixelFlipX = dir < 0;
+    pixelSetFacing(dir);                                // 只有方向真变了才动朝向
     fitPixel();
-    pixelPlayTurn(false, function () { pixelFacing = dir; pixelBeginWalk(dir, over); });
+    pixelPlayTurn(false, function () { pixelBeginWalk(dir, over); });
     return true;
   }
 
@@ -8832,7 +8872,7 @@ function getPetRectRaw() {
     if (!PIXEL_MODE) return false;                      // 双保险：非像素模式绝不进 walk
     if (!model || !model.__pixel) return false;
     pixelSetState("walk");
-    pixelFlipX = dir < 0;                 // 朝左走 → 只翻 scale.x
+    pixelSetFacing(dir);                  // 朝向跟着方向走，只决定翻不翻 scale.x、播哪套帧
     pixelWalk = {
       dir: dir,
       speed: over.speed != null ? over.speed : PIXEL_WALK_SPEED,
@@ -8893,9 +8933,9 @@ function getPetRectRaw() {
 
     var r = pixelApplyX();
     if (r.clamped) {
-      pixelWalk.dir = -pixelWalk.dir;             // 翻身
-      pixelFlipX = pixelWalk.dir < 0;
-      pixelFacing = pixelWalk.dir;
+      /* 撞到工作区边缘：这是唯一允许"方向被改掉"的地方 —— 是位置到了头，不是朝向 */
+      pixelWalk.dir = -pixelWalk.dir;
+      pixelSetFacing(pixelWalk.dir);
       pixelWalkOffset += pixelWalk.dir * 2;       // 从边缘弹开一点，避免原地抖动
       pixelFlipAround();
       return;
@@ -8945,7 +8985,7 @@ function getPetRectRaw() {
       if (!el || el.__pixelTapBound) return;
       el.__pixelTapBound = true;
       el.addEventListener("pointerdown", function (ev) {
-        if (ev && isFinitePositive(ev.clientX)) pixelPointerX = ev.clientX;
+        if (ev && isFinitePositive(ev.clientX)) { pixelPointerX = ev.clientX; pixelPointerScreenX = isNum(ev.screenX) ? ev.screenX : null; }
         // 触摸互动接管点击：原来"点一下弹一下（scale 1.18）+ 走一段"保留成注释，方便回滚
         // pixelTap();
         // if (pixelState === "stand") pixelRequestWalk(null);   // 单击 → 走一段
@@ -8954,7 +8994,7 @@ function getPetRectRaw() {
     if (!bindPixelTap.__move) {
       bindPixelTap.__move = true;
       window.addEventListener("pointermove", function (ev) {
-        if (ev && isFinitePositive(ev.clientX)) pixelPointerX = ev.clientX;
+        if (ev && isFinitePositive(ev.clientX)) { pixelPointerX = ev.clientX; pixelPointerScreenX = isNum(ev.screenX) ? ev.screenX : null; }
       }, true);
     }
 
@@ -8974,12 +9014,12 @@ function getPetRectRaw() {
     });
   }
 
-  /* 镜像开关：向左走 / 向右走共用一套帧，只翻 scale.x
-     window.petPixelFlipX(true) 朝左，false 朝右 */
+  /* 镜像开关：只决定"画哪一边"（翻 scale.x）+ 记下现在脸朝哪边
+     不参与走动方向：正在走的时候翻一下，方向照旧，只是帧被镜像 */
   window.petPixelFlipX = function (on) {
     pixelFlipX = !!on;
-    if (pixelWalk) pixelWalk.dir = pixelFlipX ? -1 : 1;
-    if (PIXEL_MODE) fitPixel();
+    pixelFacing = pixelFlipX ? -1 : 1;   // 朝向跟着显示走
+    if (PIXEL_MODE) fitPixel();          // 绝不回写 pixelWalk.dir
     return pixelFlipX;
   };
 
@@ -9011,10 +9051,19 @@ function getPetRectRaw() {
         frame: model ? model.currentFrame : -1,
         stepMs: PIXEL_STEP_MS,
         speed: pixelWalk ? Math.round(pixelWalk.speed * 10) / 10 : 0,
-        animSpeed: model ? model.animationSpeed : 0
+        animSpeed: model ? model.animationSpeed : 0,
+        dir: pixelWalk ? pixelWalk.dir : 0,          // 当前走动方向（-1 / 0 / 1）
+        aim: pixelAimXCss(),                          // 目标 x（内容区 CSS），null = 不知道
+        room: pixelRoomDir()                          // 目标不明确时的兜底方向
       };
     },
     walk: function (dir, over) { pixelRequestWalk(dir, over); return pixelState; },
+    /* 钉住目标 x：aim(320) → 之后 dir 缺省的走动一律朝右；aim(null) 交回自动判定 */
+    aim: function (x) {
+      pixelAimOverrideX = (x == null) ? null : (isNum(Number(x)) ? Number(x) : null);
+      return pixelAimOverrideX;
+    },
+    pointer: function () { return { x: pixelPointerX, screenX: pixelPointerScreenX, winX: window.screenX }; },
     frame: function (n) { pixelSetStepFrame(n); return pixelStepIdx; },
     raw: function () {
       return model ? { playing: model.playing, speed: model.animationSpeed, ct: model._currentTime,
