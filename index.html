@@ -10,6 +10,20 @@
      的顺序动态加载，并且每个依赖都带多个镜像（fastly / cdn.jsdelivr / unpkg），
      前一个失败自动换下一个。想改源就改底部脚本里的 SRC_* 数组。 -->
 <style>
+  /* ============ 桌宠窗口整体禁选文字 ============
+     透明置顶窗上一双击就会选中底下/里面的文字，紧接着弹出系统的划词工具条
+     （AI 搜索 / 复制 / 翻译 / 朗读 / 总结），在桌宠里全是干扰，而且双击本该是"点两下"。
+     所以全局禁选；只有输入框和明确要复制的地方（pre/code/.selectable）单独放开 text。 */
+  body, body * {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  input, textarea, select, [contenteditable="true"],
+  pre, code, .selectable, .selectable * {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
   /* ============ 设计变量 ============ */
   :root {
     --bg-top: #e8f4ff;
@@ -185,6 +199,15 @@
     -webkit-user-select: none;
   }
   .pet-icon-dock > * { pointer-events: auto; }
+  /* 左上工具组和右上 ✕：平时完全隐藏，指针移到那一小块才淡入（body.chrome-hot 由 preload 打），
+     离开 1 秒后淡出；气泡期间一律隐藏。注意是 opacity 不是 display ——
+     元素盒子还在，passthrough 那边注册的矩形也就还在，隐藏期间那块区域照样接得住鼠标。 */
+  .pet-icon-dock { opacity: 0; transition: opacity .18s ease; }
+  body.chrome-hot #pet-icon-dock,
+  body.chrome-hot .electron-close { opacity: 1; }
+  body.bubbling #pet-icon-dock,
+  body.bubbling .electron-close { opacity: 0 !important; pointer-events: none !important; }
+  body.bubbling #pet-icon-dock > * { pointer-events: none !important; }
   .pet-icon-dock button {
     width: 27px; height: 27px; padding: 0; border: 0; border-radius: 50%;
     display: inline-flex; align-items: center; justify-content: center;
@@ -206,9 +229,8 @@
   body.game-mode #action-dock,
   body.game-mode #expr-dock,
   body.game-mode #chat-panel,
-  body.game-mode #passthrough-lock,
-  body.game-mode .pet-lock,
   body.game-mode .electron-close,
+  body.game-mode .ask-bar,
   body.game-mode .drag-pill {
     display: none !important;
   }
@@ -318,10 +340,11 @@
      也不需要挪动或缩放窗口（模型只会随可用高度等比缩放，水平中心不动）。 */
   body.pet-full .chat-panel {
     position: fixed;
-    left: 8px;
+    left: auto;                    /* 全屏后别横跨 1920px：聊天卡固定成 420px 宽，贴右下 */
     right: 8px;
     bottom: 8px;
-    width: auto;
+    width: 420px;
+    max-width: calc(100vw - 16px);
     height: min(38vh, 340px);
     z-index: 9;
     pointer-events: auto;
@@ -347,6 +370,59 @@
     z-index: 9;
     pointer-events: auto;
   }
+  /* 小窗口 + 气泡回答（360×480）：
+     聊天面板彻底退出布局，上面 60px 留给气泡带，下面 420px 是宠物位。 */
+  body.pet-full #chat-panel,
+  body.pet-full .chat-fab { display: none !important; }
+  /* 窗口尺寸 = 宠物 + 固定边距：上 60 给气泡带、下 16 留脚底、左右各 20。
+     容器就是这四个边距围出来的宠物位，宠物在里头按"墨水包围盒"精确摆放。 */
+  body.pet-full #live2d-container { top: 60px; bottom: 16px; }
+  /* 输入条弹出时窗口下方多 44px，宠物原地不动，输入条占这块新空间 */
+  body.pet-full.ask-open #live2d-container { bottom: 60px; }
+
+  /* 一行输入条：平时不存在，点宠物才出现 */
+  .ask-bar {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    z-index: 30;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px 5px 10px;
+    box-sizing: border-box;
+    background: rgba(255, 255, 255, 0.94);
+    border: 2px solid #2f3b52;
+    border-radius: 12px;
+    box-shadow: 3px 3px 0 rgba(47, 59, 82, .16);
+    -webkit-app-region: no-drag;
+  }
+  body.pet-full.ask-open .ask-bar { display: flex; }
+  .ask-bar input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 26px;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: #24313f;
+    font-size: 13px;
+    font-family: inherit;
+  }
+  .ask-bar input::placeholder { color: #94a6b8; }
+  .ask-bar button {
+    flex: 0 0 auto;
+    height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: #2f3b52;
+    color: #fff;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
   /* 设置面板/动作面板照旧浮在最上层 */
   body.pet-full .settings-overlay { z-index: 40; }
   @media (max-width: 900px) {
@@ -761,14 +837,19 @@
   .pet-bubble.is-hard { transition: opacity .12s ease-out; }   /* 换段硬切：旧段直接摘掉，新段 120ms 淡入 */
   .pet-bubble.is-clickable { pointer-events: auto; cursor: pointer; }
 
-  /* 三行封顶：外层留出尾巴，正文单独裁 */
+  /* 三行封顶：外层留出尾巴，正文单独裁（超出三行由 line-clamp 自动补「…」） */
   .pet-bubble-text {
     max-height: min(67.5px, var(--bubble-max-h, 67.5px));   /* 15px × 1.5 × 3 行 */
     overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
   }
   .pet-bubble.is-expanded .pet-bubble-text {
     max-height: none;
     overflow: visible;
+    display: block;
+    -webkit-line-clamp: none;
   }
 
   /* 尾巴：朝下，指着宠物头顶 */
@@ -1960,6 +2041,12 @@
             aria-label="一键变身">🐳</button>
   </div>
 
+  <!-- 一行输入条：点宠物才出现，回车发出去就收起来 -->
+  <form class="ask-bar js-interactive" id="ask-bar" autocomplete="off">
+    <input type="text" id="ask-input" maxlength="500" placeholder="和我说点什么…" aria-label="对鲸娘说点什么">
+    <button type="submit" aria-label="发送">发送</button>
+  </form>
+
 
   <!-- ===================== 设置面板（齿轮入口在 .pet-panel 左上角）===================== -->
   <div class="settings-overlay js-interactive" id="settings-overlay" aria-hidden="true">
@@ -2492,6 +2579,9 @@
   let chatVisible = true;
 
   function setChatVisible(visible, focusInput) {
+    /* 聊天面板已经退出布局（对话改走头顶气泡 + 一行输入条），
+       这里只保留"收起"这条路，避免 chat-on 再把模型底边抬起来 */
+    visible = false;
     // 布局一变（聊天框展开/收起）就重排，让模型自动避让 UI
     setTimeout(function () {
       if (typeof window.petRefit === "function") window.petRefit();
@@ -2714,20 +2804,128 @@
       const data = await postJSON(API_CHAT, { text: text }, 60000);
       const reply = pickReply(data);
       typing.remove();
-      addMessage("pet", reply || "（它歪了歪头，好像没听懂）");
-      // 2.0：头顶气泡 + 表情包贴纸 + 情绪/动作一起走
+      const answer = reply || "（它歪了歪头，好像没听懂）";
+      addMessage("pet", answer);              // 历史仍记在（已隐藏的）日志里
+      // 2.0：表情/动作先走，气泡最后接管（reactToPet 会自己播一句，这里用 8 秒的回答气泡盖掉它）
       if (typeof reactToPet === "function") reactToPet(data);
       else playEmotionFromBackend(data);
+      if (typeof window.petAnswer === "function") window.petAnswer(answer);
       applyMood(data && data.mood);          // ← 状态条立刻动一下，不用等下次轮询
     } catch (err) {
       typing.remove();
-      addSystem(friendlyError(err), true);
+      const msg = friendlyError(err);
+      addSystem(msg, true);
+      if (typeof window.petAnswer === "function") window.petAnswer(msg);
     } finally {
       chatPending = false;
       sendBtn.disabled = false;
       input.focus();
     }
   }
+
+  /* ================== 气泡回答 + 一行输入条 ==================
+     聊天面板整个退出布局，对话改成：
+       点宠物 → 底部弹一行输入条 → 回车发出 → 头顶气泡回答（≤3 行，8 秒自动消失）
+     · 回答超三行由气泡自己截断加「…」，点气泡开普通窗口看全文
+     · 输入条发出去就收起，不常驻
+     ========================================================== */
+  var askBar = document.getElementById("ask-bar");
+  var askInput = document.getElementById("ask-input");
+  var askSending = false;
+
+  /* 输入条自动收起：60 秒没有任何输入、或者窗口失焦（点了别的软件 / 点了窗口外面）
+     都收。输入、按键、点在条上都算"有输入"，把 60 秒重新计时。 */
+  var ASK_IDLE_MS = 60000;
+  var askIdleTimer = null;
+
+  function resetAskIdle() {
+    if (askIdleTimer) { clearTimeout(askIdleTimer); askIdleTimer = null; }
+    if (!document.body.classList.contains("ask-open")) return;
+    askIdleTimer = setTimeout(function () {
+      askIdleTimer = null;
+      closeAskBar();
+    }, ASK_IDLE_MS);
+  }
+
+  function stopAskIdle() {
+    if (askIdleTimer) { clearTimeout(askIdleTimer); askIdleTimer = null; }
+  }
+
+  function openAskBar() {
+    if (!askBar || !askInput) return;
+    // 已经开着就再点一下收回
+    if (document.body.classList.contains("ask-open")) { closeAskBar(); return; }
+    document.body.classList.add("ask-open");
+    if (chatPanel) chatPanel.classList.remove("is-open");
+    // 输入条要占下方 44px：窗口往下长一截，宠物原地不动
+    if (typeof window.petRequestWindowFit === "function") window.petRequestWindowFit();
+    setTimeout(function () { try { askInput.focus(); } catch (e) {} }, 30);
+    resetAskIdle();
+  }
+
+  function closeAskBar() {
+    if (!askBar) return;
+    stopAskIdle();
+    document.body.classList.remove("ask-open");
+    askInput.value = "";
+    if (typeof window.petRequestWindowFit === "function") window.petRequestWindowFit();
+  }
+
+  // 窗口失焦 = 用户去点别的软件 / 窗口外面了：输入条直接收，别留一条挡住屏幕
+  window.addEventListener("blur", function () {
+    if (document.body.classList.contains("ask-open")) closeAskBar();
+  });
+
+  window.petOpenAsk = openAskBar;
+  window.petCloseAsk = closeAskBar;
+
+  if (askBar) {
+    askBar.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var text = (askInput.value || "").trim();
+      if (!text || askSending) return;
+      askSending = true;
+      // 复用原来的聊天链路（同一个 /api/chat、同一套动作关键词），只是结果走气泡
+      if (input && form) {
+        input.value = text;
+        if (typeof form.requestSubmit === "function") form.requestSubmit();
+        else form.dispatchEvent(new Event("submit", { cancelable: true }));
+      }
+      closeAskBar();
+      askSending = false;
+    });
+    // 点输入条不要穿透成拖窗口
+    askBar.addEventListener("mousedown", function (ev) { ev.stopPropagation(); });
+    // 有输入就重新计时（打字、退格、点条子、聚焦都算）
+    ["input", "keydown", "pointerdown", "focus"].forEach(function (t) {
+      askBar.addEventListener(t, resetAskIdle, true);
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && document.body.classList.contains("ask-open")) {
+        ev.stopPropagation();
+        closeAskBar();
+      }
+    }, true);
+  }
+
+  /* 点宠物 → 弹输入条（拖动完不弹：拖动会顺带派发一次 click，这里按拖拽事件挡掉） */
+  (function bindPetClickForAsk() {
+    var hit = document.getElementById("model-hit");
+    if (!hit) return;
+    var draggingNow = false;
+    var dragEndAt = 0;
+    window.addEventListener("message", function (ev) {
+      var d = ev.data;
+      if (!d || d.source !== "pet-shell" || d.type !== "drag") return;
+      if (d.action === "start") { draggingNow = true; }
+      else if (d.action === "end") { draggingNow = false; dragEndAt = Date.now(); }
+    });
+    hit.addEventListener("click", function (ev) {
+      if (ev.button !== 0) return;
+      if (draggingNow || Date.now() - dragEndAt < 350) return;   // 刚拖过，别当成"点"
+      openAskBar();
+    });
+  })();
 
   /* ================== 说话即动作（关键词直连，不过模型） ==================
      用户点发送 → 本地正则扫一遍 → 命中立刻执行 → 原文照常发给模型（两边并行）。
@@ -3229,6 +3427,7 @@ function getPetRectRaw() {
     if (rec.el && rec.el.parentNode) rec.el.remove();
     if (bubbleLayer) bubbleLayer.textContent = "";   // 任何时候只留一条
     bubbleNow = null;
+    document.body.classList.remove("bubbling");       // 气泡走了，左上工具组和 ✕ 淡回来
     bubbleFollowStop();
   }
 
@@ -3275,11 +3474,41 @@ function getPetRectRaw() {
     return { text: text.slice(0, capChars) + "…", clipped: true, maxLines: maxLines };
   }
 
+  /* 回答气泡用：三行放得下吗？line-clamp 会把 scrollHeight 也裁掉，
+     所以拿一个同宽、不裁剪的影子节点量一遍真实高度。 */
+  function bubbleOverflows(rec, text) {
+    if (!rec || !rec.textEl) return false;
+    var limit = rec.textEl.clientHeight || 68;
+    var probe = rec.textEl.cloneNode(false);
+    probe.style.position = "fixed";
+    probe.style.left = "-9999px";
+    probe.style.top = "0";
+    probe.style.width = (rec.textEl.clientWidth || 160) + "px";
+    probe.style.maxHeight = "none";
+    probe.style.overflow = "visible";
+    probe.style.height = "auto";
+    probe.style.display = "block";
+    probe.style.webkitLineClamp = "unset";
+    probe.textContent = text;
+    document.body.appendChild(probe);
+    var h = probe.scrollHeight || probe.offsetHeight || 0;
+    if (probe.parentNode) probe.parentNode.removeChild(probe);
+    return h > limit + 1;
+  }
+
   function bubbleType(rec) {
     var raw = rec.segments[rec.idx] || "";
-    var clip = bubbleClipSegment(raw);
-    if (clip.clipped) rec.segments[rec.idx] = clip.text;
-    var full = clip.text;
+    var full;
+    /* 回答气泡（noSplit）：不按字数预估切，整段交给 CSS 三行裁切，
+       打完字再用无裁剪的影子节点量一遍真实高度，判定有没有被截断 */
+    if (rec.noSplit) {
+      full = raw;
+    } else {
+      var clip = bubbleClipSegment(raw);
+      rec.clipped = !!clip.clipped;
+      if (clip.clipped) rec.segments[rec.idx] = clip.text;
+      full = clip.text;
+    }
     var started = Date.now();
     var per = 1000 / BUBBLE_CPS;
     rec.textEl.textContent = "";
@@ -3292,8 +3521,14 @@ function getPetRectRaw() {
         rec.typeTimer = null;
         rec.textEl.textContent = full;
         rec.el.classList.add("is-clickable", "js-interactive");
+        if (rec.noSplit) {
+          // 三行放不下就算截断：点它开普通窗口看全文。
+          // 用同宽的无裁剪影子节点量真实高度（line-clamp 下 scrollHeight 不可信）
+          rec.clipped = bubbleOverflows(rec, full);
+        }
         rec.holdMs = rec.holdOverride || bubbleHoldMs(full.length);   // 本段停留时间：打完这一秒按字数现算
         bubbleHold(rec);
+        bubblePlace(true);          // 打完字高度定型：重算并贴到头顶上方（不然会停在打字时的位置压住头）
         return;
       }
       rec.textEl.textContent = full.slice(0, n);
@@ -3356,13 +3591,24 @@ function getPetRectRaw() {
     var h = rec.el.offsetHeight || 40;
 
     var wantCx = box.cx - layerRect.left;
+    var headTop = box.top;
+    /* 小窗口方案下 #live2d-container 是从 top:60px 往下排的，
+       getPetRect() 的坐标不带这层偏移；气泡靠 #model-hit 的真实矩形来定位最稳 */
+    var hitEl = document.getElementById("model-hit");
+    if (hitEl) {
+      var hr = hitEl.getBoundingClientRect();
+      if (hr.width > 1 && hr.height > 1) {
+        wantCx = (hr.left + hr.width / 2) - layerRect.left;
+        headTop = hr.top;
+      }
+    }
     var half = w / 2;
     var minCx = half + 4;
     var maxCx = (winW - 4) - half;
     if (maxCx < minCx) { minCx = maxCx = winW / 2; }
     var cx = Math.min(Math.max(wantCx, minCx), maxCx);
 
-    var top = box.top - layerRect.top - BUBBLE_GAP_PX - h;   // 底边在宠物顶上方 8px
+    var top = headTop - layerRect.top - BUBBLE_GAP_PX - h;     // 底边在宠物顶上方 8px
     if (top < BUBBLE_GAP_PX) top = BUBBLE_GAP_PX;         // 离窗口顶不足 8px → 整块下移到 8px
 
     var tail = wantCx - (cx - half);
@@ -3425,7 +3671,7 @@ function getPetRectRaw() {
       if (newP < curP) return false;                  // 低优先级插不进高优先级的气泡
     }
 
-    var segments = splitBubbleText(clean, bubbleBudget().cap);
+    var segments = opts.noSplit ? [clean] : splitBubbleText(clean, bubbleBudget().cap);
     if (!segments.length) return false;
 
     bubbleClear();                                    // 新气泡立刻顶掉旧的，不排队
@@ -3433,10 +3679,11 @@ function getPetRectRaw() {
     var rec = {
       source: source, segments: segments, idx: 0, full: clean, expanded: false,
       el: null, textEl: null, typeTimer: null, holdTimer: null, fadeTimer: null,
-      holdMs: 0, holdStart: 0,
+      holdMs: 0, holdStart: 0, clipped: false, onClick: opts.onClick || null,
       holdOverride: opts.holdMs || 0                 // 指定了就按指定的，否则按字数算
     };
     bubbleNow = rec;
+    document.body.classList.add("bubbling");           // 气泡占住上面这条带，工具组和 ✕ 淡出
 
     var el = document.createElement("div");
     el.className = "pet-bubble";
@@ -3446,6 +3693,7 @@ function getPetRectRaw() {
     el.addEventListener("click", function (ev) {
       ev.stopPropagation();
       if (bubbleNow !== rec) return;
+      if (rec.onClick) { rec.onClick(rec); return; }    // 回答气泡：点了看全文 / 立刻收起
       bubbleAdvance(rec, true);                       // 点一下：立刻跳到下一条，不等 hold
     });
     bubbleLayer.appendChild(el);
@@ -3532,6 +3780,26 @@ function getPetRectRaw() {
   window.petReact = reactToPet;
   window.petShowBubble = showBubble;
   window.petShowSticker = showSticker;
+
+  /* 回答气泡：不分段、不循环，8 秒后自己收，点一下立刻收；
+     内容超过三行（被截断加「…」）时点它开普通窗口看全文。 */
+  var ANSWER_HOLD_MS = 8000;
+  window.petAnswer = function (text) {
+    var t = String(text == null ? "" : text).trim();
+    if (!t) return false;
+    return bubbleSay(t, {
+      source: "perform",
+      noSplit: true,
+      holdMs: ANSWER_HOLD_MS,
+      force: true,
+      onClick: function (rec) {
+        if (rec && rec.clipped && window.petDesktop && window.petDesktop.openText) {
+          try { window.petDesktop.openText(rec.full); } catch (e) { console.warn("[answer] 打开全文失败：", e); }
+        }
+        bubbleClear();
+      }
+    });
+  };
 
   /* ============================================================================
      触摸互动：摸不同部位 → 不同反应 + 不同台词（替代原来的"点一下弹一下/摸摸头"）
@@ -6155,6 +6423,8 @@ function getPetRectRaw() {
       if (mm && mm.groups) mm.groups.idle = "";   // 暂停待机，免得抢参数
     } catch (e) {}
     procAnim = { name: name, t0: performance.now(), dur: def.dur, tracks: def.tracks };
+    // 程序化动作也会改姿态/包围盒：补几拍命中盒同步
+    if (typeof scheduleRectSyncBurst === "function") scheduleRectSyncBurst();
     if (backMs) {
       if (motionTimer) clearTimeout(motionTimer);
       motionTimer = setTimeout(function () { procAnim = null; playMotion("Idle"); }, backMs);
@@ -6199,6 +6469,9 @@ function getPetRectRaw() {
     } catch (err) {
       console.warn("动作 [" + group + "] 播放异常：" + (err && err.message ? err.message : err));
     }
+
+    // 换动作帧之后包围盒会变：立刻补几拍命中盒同步，不等 100ms 心跳
+    if (typeof scheduleRectSyncBurst === "function") scheduleRectSyncBurst();
 
     if (backMs) {
       if (motionTimer) clearTimeout(motionTimer);
@@ -6657,13 +6930,13 @@ function getPetRectRaw() {
     var list = ACTION_BOARD[key] || ACTION_BOARD.small;
     actionDock.innerHTML = "";
 
-    /* 第一项永远是"回到聊天"：收起状态下从这里一键把聊天叫回来 */
+    /* 第一项永远是"说句话"：直接唤起宠物底下那一行输入条 */
     var talk = document.createElement("button");
     talk.type = "button";
     talk.className = "action-btn is-talk";
-    talk.innerHTML = '<span class="ico">聊</span><span>回到聊天</span>';
+    talk.innerHTML = '<span class="ico">聊</span><span>说句话</span>';
     talk.addEventListener("click", function () {
-      if (window.petSetChatVisible) window.petSetChatVisible(true, true);
+      if (window.petOpenAsk) window.petOpenAsk();
       setDockOpen(false);
     });
     actionDock.appendChild(talk);
@@ -7104,6 +7377,35 @@ function getPetRectRaw() {
   var fitBaseScale = 0;           // 固定紧凑窗口的基准，切换全屏时不随窗口尺寸跳变
   var zoomToastTimer = null;
 
+  /* ==================================================================
+     窗口跟着宠物长（窗口尺寸的唯一定义）
+     ------------------------------------------------------------------
+     窗口宽 = 宠物宽 + 左右各 20；高 = 宠物高 + 上 60（气泡带）+ 下 16（脚底）。
+     放大时以宠物中心为基点往外扩，缩小时跟着缩回，上限是工作区的 60%
+     （超了就把宠物比例卡住，不再继续放大）。
+     关键：fit() 的贴合基准必须冻结成"设计盒"（首次量到的容器尺寸），
+     否则窗口变大 → 容器变大 → 基准变大 → 宠物再变大，正反馈直接爆炸。
+     ================================================================== */
+  var WIN_FIT = {
+    on: true,
+    side: 20,          // 左右边距
+    top: 60,           // 上方气泡带
+    bottom: 16,        // 下方脚底留白
+    askExtra: 44,      // 输入条打开时窗口下方多出来的高度
+    maxRatio: 0.6,     // 窗口上限 = 工作区 60%
+    /* 设计盒 = 360×480 的设计窗口减掉边距（左右 40、上 60、下 16 后剩下的宠物位）。
+       写死成常量：不能在还没套上 pet-full 布局时去量容器（那时是双栏 flex 尺寸）。 */
+    designW: 320,
+    designH: 404
+  };
+
+  /* 设计盒：fit() 算 baseScale 只认它，不认当前窗口尺寸 */
+  function fitDesignBox() {
+    var w = isFinitePositive(WIN_FIT.designW) ? WIN_FIT.designW : 320;
+    var h = isFinitePositive(WIN_FIT.designH) ? WIN_FIT.designH : 404;
+    return { w: w, h: h };
+  }
+
   function isFinitePositive(value) {
     return typeof value === "number" && isFinite(value) && value > 0;
   }
@@ -7283,6 +7585,7 @@ function getPetRectRaw() {
     return { baseScale: baseScale, lastScale: lastScale, userZoom: userZoom,
              max: getMaxScale(model), refW: refW, refH: refH,
              cw: container.clientWidth, ch: container.clientHeight,
+             designW: WIN_FIT.designW, designH: WIN_FIT.designH, winFit: WIN_FIT.on,
              large: document.documentElement.classList.contains("pet-zoom-large") };
   };
 
@@ -7669,7 +7972,7 @@ function getPetRectRaw() {
       model.scale.set(LAST_GOOD_FIT.scale, LAST_GOOD_FIT.scale);
       model.position.set(LAST_GOOD_FIT.x, LAST_GOOD_FIT.y);
       lastScale = LAST_GOOD_FIT.scale;
-      placeModel();
+      placeModel();          // 窗口跟宠物走：摆放由 layoutPetExact 统一负责，不吃旧坐标
       syncModelHit();
       console.warn("[fit] 已回退到上一次正常尺寸 scale=" + LAST_GOOD_FIT.scale.toFixed(3));
       return true;
@@ -7712,18 +8015,21 @@ function getPetRectRaw() {
       if (PIXEL_MODE) { fitPixel(); return; }
       if (!model || !container || !model.scale || typeof model.scale.set !== 'function') return;
       if (!isFinitePositive(STAGE_MULT)) return;
-      var w = container.clientWidth * STAGE_MULT;
-      var h = container.clientHeight * STAGE_MULT;
+      /* 贴合基准 = 设计盒（不是当前容器）：窗口是跟着宠物算出来的，
+         拿容器当基准会变成"窗口变大 → 基准变大 → 宠物再变大"的正反馈。 */
+      var design = fitDesignBox();
+      var cwCss = design.w, chCss = design.h;
+      var w = cwCss * STAGE_MULT;
+      var h = chCss * STAGE_MULT;
       if (!isFinitePositive(w) || !isFinitePositive(h)) return;
       var nw = model.internalModel && model.internalModel.width;
       var nh = model.internalModel && model.internalModel.height;
       if (!isFinitePositive(nw) || !isFinitePositive(nh)) return;
 
       /* 视觉贴合：internalModel 的宽高含大量透明留白，按它算会显得只有半个身子大。
-         改成量"真实墨水包围盒"（model.getBounds()）：把墨水高度撑到容器的 FIT_FILL，
-         初始约占屏幕高度 60%~65%，同时给滚轮留出 1.2 倍放大余量，任何缩放都不越过容器边缘。 */
+         改成量"真实墨水包围盒"（model.getBounds()）：把墨水撑到设计盒的 FIT_FILL，
+         之后窗口就按这个墨水尺寸 + 固定边距重设，放大不靠切边、靠窗口跟着长。 */
       var fill = 0.82;
-      var cwCss = w / STAGE_MULT, chCss = h / STAGE_MULT;
       var curScale = isFinitePositive(model.scale.x) ? model.scale.x : 1;
       var inkW = 0, inkH = 0;
       try {
@@ -7747,6 +8053,13 @@ function getPetRectRaw() {
         fitScale = Math.min(candidateScale * MODEL_BOOST, edge);
       }
       if (!isFinitePositive(fitScale) || !isFinitePositive(edge)) return;
+      /* 全屏覆盖后容器就是整块屏幕：按 82% 容器高度贴合会把模型撑成一个巨人。
+         桌宠保持"小窗口时代"的体量（最高 520 CSS px），变大的只是活动范围。 */
+      var MAX_PET_CSS_H = 520;
+      if (isFinitePositive(inkH) && isFinitePositive(curScale)) {
+        var capScale = curScale * (MAX_PET_CSS_H / inkH);
+        if (isFinitePositive(capScale) && fitScale > capScale) fitScale = capScale;
+      }
       // 疯值保护：贴合比例正常是 0.1~0.4，超出这个量级说明这帧量到了坏数据（模型还没就绪）
       if (fitScale < FIT_SCALE_MIN || fitScale > FIT_SCALE_MAX) {
         console.warn("[fit] 贴合比例 " + fitScale.toFixed(4) + " 超出合理区间，本次不应用，回上一次尺寸");
@@ -7761,7 +8074,8 @@ function getPetRectRaw() {
       var scale = baseScale * userZoom;
       if (!isFinitePositive(scale)) return;
       // 窗口固定大小：无论哪种布局都按容器切边，模型只能等比缩在框里，绝不越界被裁
-      if (scale > edge) scale = edge;
+      // （窗口跟宠物走之后不再切边：放大交给窗口去长，上限由主进程的 60% 工作区卡住）
+      if (!WIN_FIT.on && scale > edge) scale = edge;
       if (!isFinitePositive(scale)) return;
       // 绝对上下限：算歪了也不让模型变成半张脸或糊满屏
       if (scale < FIT_SCALE_MIN) {
@@ -7784,16 +8098,22 @@ function getPetRectRaw() {
          由 chatShiftTick 每帧推着走，fit() 只负责按这个值摆放，所以不会瞬移。 */
       var shiftX = isFinitePositive(chatShiftX) ? chatShiftX * STAGE_MULT : 0;
       var shiftY = isFinitePositive(chatShiftY) ? chatShiftY * STAGE_MULT : 0;
-      model.position.set(
-        w / 2 + MODEL_OFF.x * STAGE_MULT - shiftX,
-        h / 2 + Math.max(0, h - mh) * 0.08 + MODEL_OFF.y * STAGE_MULT - shiftY
-      );
+      if (WIN_FIT.on) {
+        // 窗口 = 宠物 + 固定边距：按墨水包围盒左上角对齐，不再用"容器居中"那套
+        layoutPetExact();
+      } else {
+        model.position.set(
+          w / 2 + MODEL_OFF.x * STAGE_MULT - shiftX,
+          h / 2 + Math.max(0, h - mh) * 0.08 + MODEL_OFF.y * STAGE_MULT - shiftY
+        );
+      }
       clampModelOffset();
       placeModel();
       syncModelHit();
       syncZoomMode();
       LAST_GOOD_FIT = { scale: scale, x: model.position.x, y: model.position.y };
       window.petLastFit = LAST_GOOD_FIT;
+      requestWindowFit();                     // 尺寸变了 → 窗口跟着重设
     } catch (e) {
       console.error('[fit] 模型布局计算失败：', e);
       restoreLastFit();                     // 别停在半初始化，回上一次正常尺寸
@@ -7806,10 +8126,34 @@ function getPetRectRaw() {
   var MODEL_OFF = { x: 0, y: 0 };
   var MODEL_OFF_KEY = "pet.modelOffset";
 
+  /* 精确摆放：把墨水包围盒的左上角顶到 (左 20, 顶 0) —— 容器顶部本来就是窗口的 60px 线。
+     窗口尺寸是按"宠物尺寸 + 固定边距"算出来的，所以这里不能再按容器居中摆放：
+     容器大小跟着宠物变，居中一算边距就漂了。 */
+  function layoutPetExact() {
+    if (!model || PIXEL_MODE || !isFinitePositive(STAGE_MULT)) return;
+    var box = null;
+    try { box = model.getBounds(); } catch (e) { return; }
+    if (!box || !isFinite(box.x) || !isFinite(box.y) ||
+        !isFinitePositive(box.width) || !isFinitePositive(box.height)) return;
+    var M = STAGE_MULT;
+    var offX = (MODEL_OFF && isFinite(MODEL_OFF.x)) ? MODEL_OFF.x : 0;
+    var offY = (MODEL_OFF && isFinite(MODEL_OFF.y)) ? MODEL_OFF.y : 0;
+    var shiftX = isFinitePositive(chatShiftX) ? chatShiftX : 0;
+    var shiftY = isFinitePositive(chatShiftY) ? chatShiftY : 0;
+    var curX = box.x / M, curY = box.y / M;                 // 墨水左上角（CSS px，相对画布）
+    var cRect = container ? container.getBoundingClientRect() : { left: 0, top: 0 };
+    var wantX = WIN_FIT.side - cRect.left + offX - shiftX;  // 左 20（视口）→ 换算成画布坐标
+    var wantY = WIN_FIT.top - cRect.top + offY - shiftY;    // 上 60（视口）→ 画布 y=0
+    model.position.x += (wantX - curX) * M;
+    model.position.y += (wantY - curY) * M;
+  }
+  window.petLayoutExact = layoutPetExact;
+
   function placeModel() {
     if (!model) return;
     // 像素分支的摆放（含镜像、弹跳、偏移夹紧）全在 fitPixel 里
     if (PIXEL_MODE) { fitPixel(); return; }
+    if (WIN_FIT.on) { layoutPetExact(); return; }
     var nw = (model.internalModel && model.internalModel.width) || 1;
     var nh = (model.internalModel && model.internalModel.height) || 1;
     var w = container.clientWidth * STAGE_MULT;
@@ -7832,16 +8176,28 @@ function getPetRectRaw() {
     var vh = container.clientHeight;
     var nw = (model.internalModel && model.internalModel.width) || 1;
     var nh = (model.internalModel && model.internalModel.height) || 1;
-    var mw = (nw * lastScale) / M;      // 模型的 CSS 宽高
+    var mw = (nw * lastScale) / M;      // internalModel 的 CSS 宽高（只用来算基准位置）
     var mh = (nh * lastScale) / M;
+    /* 夹紧边界改用"真实墨水包围盒"：internalModel 含大量透明留白，
+       拿它当尺寸会把可拖范围压得比模型还小（全屏后表现为拖不到屏幕底部）。 */
+    var inkW = 0, inkH = 0;
+    try {
+      var inkBox = model.getBounds();
+      if (inkBox && isFinitePositive(inkBox.width) && isFinitePositive(inkBox.height)) {
+        inkW = inkBox.width / M;
+        inkH = inkBox.height / M;
+      }
+    } catch (boundsError) { inkW = 0; inkH = 0; }
+    if (!isFinitePositive(inkW)) inkW = mw;
+    if (!isFinitePositive(inkH)) inkH = mh;
     var baseX = vw / 2;
     var baseY = vh / 2 + Math.max(0, vh - mh) * 0.08;
     var pad = 8;
     // 允许的 x 范围：模型中心能待的地方
-    var minX = pad + mw / 2 - baseX;
-    var maxX = vw - pad - mw / 2 - baseX;
-    var minY = pad + mh / 2 - baseY;
-    var maxY = vh - pad - mh / 2 - baseY;
+    var minX = pad + inkW / 2 - baseX;
+    var maxX = vw - pad - inkW / 2 - baseX;
+    var minY = pad + inkH / 2 - baseY;
+    var maxY = vh - pad - inkH / 2 - baseY;
     if (minX > maxX) { minX = maxX = 0; }
     if (minY > maxY) { minY = maxY = 0; }
     MODEL_OFF.x = Math.max(minX, Math.min(maxX, MODEL_OFF.x));
@@ -7872,6 +8228,7 @@ function getPetRectRaw() {
   }
 
   /* 让"模型接球层"精确盖住模型包围盒（全屏模式下唯一的可点区域） */
+  var hitRectKey = "";
   function syncModelHit() {
     try {
       var hit = document.getElementById("model-hit");
@@ -7882,13 +8239,141 @@ function getPetRectRaw() {
         return;
       }
       hit.style.display = "block";
-      hit.style.left = Math.round(b.x / STAGE_MULT) + "px";
-      hit.style.top = Math.round(b.y / STAGE_MULT) + "px";
-      hit.style.width = Math.round(b.width / STAGE_MULT) + "px";
-      hit.style.height = Math.round(b.height / STAGE_MULT) + "px";
+      /* 像素皮肤：帧画布是 320×320，立绘只占中间一块，四周是透明留白。
+         getBounds() 拿到的是整帧，直接当命中盒会在宠物外面留一圈"点不到后面"的空环，
+         所以再按帧内墨水包围盒裁一刀。 */
+      if (PIXEL_MODE) {
+        var ink = pixelInkBox();
+        if (ink && b.width > 0 && b.height > 0) {
+          var kx = b.width / ink.texW, ky = b.height / ink.texH;
+          b = {
+            x: b.x + ink.minX * kx,
+            y: b.y + ink.minY * ky,
+            width: (ink.maxX - ink.minX) * kx,
+            height: (ink.maxY - ink.minY) * ky
+          };
+        }
+      }
+      /* getBounds() 是"画布坐标系"，#model-hit 是 position:fixed（视口坐标系）：
+         必须补上画布左上角在视口里的偏移，否则命中盒整体往上偏一个气泡带（60px）。 */
+      var cRect = container ? container.getBoundingClientRect() : { left: 0, top: 0 };
+      var l = Math.round(cRect.left + b.x / STAGE_MULT), t = Math.round(cRect.top + b.y / STAGE_MULT);
+      var w = Math.round(b.width / STAGE_MULT), h = Math.round(b.height / STAGE_MULT);
+      hit.style.left = l + "px";
+      hit.style.top = t + "px";
+      hit.style.width = w + "px";
+      hit.style.height = h + "px";
+      // 命中盒变了就立刻通知 preload 重发一次穿透矩形，不等 100ms 心跳
+      var key = l + "," + t + "," + w + "," + h;
+      if (key !== hitRectKey) { hitRectKey = key; requestRectSync(); }
     } catch (e) { console.warn("[model-hit] 边界框同步失败：", e); }
   }
   window.petSyncModelHit = syncModelHit;
+
+  /* 立刻让 preload 重发一遍穿透矩形（缩放/换皮/换动作帧/窗口改尺寸后都走这里） */
+  var rectSyncTimer = null;
+  function requestRectSync() {
+    if (rectSyncTimer) return;
+    rectSyncTimer = setTimeout(function () {
+      rectSyncTimer = null;
+      try {
+        if (window.petDesktop && typeof window.petDesktop.syncRects === "function") window.petDesktop.syncRects();
+      } catch (e) { /* preload 没就绪就算了，心跳兜底 */ }
+    }, 0);
+  }
+  window.petRequestRectSync = requestRectSync;
+
+  /* 动作帧/表情切换后包围盒会跟着变：连补几拍，别等 100ms 心跳 */
+  function scheduleRectSyncBurst() {
+    requestRectSync();
+    [80, 260, 600].forEach(function (ms) { setTimeout(requestRectSync, ms); });
+  }
+  window.petScheduleRectSyncBurst = scheduleRectSyncBurst;
+
+  /* ---------------- 窗口跟宠物走（页面 → 主进程） ----------------
+     报"宠物实际占的尺寸 + 它在窗口里的中心"，主进程按固定边距重设窗口、
+     以宠物中心为基点外扩（不跳位），并夹在工作区 60% 以内。 */
+  var winFitTimer = null, winFitKey = "", winFitRound = 0, winFitInFlight = false;
+  var lastFitPet = { w: 0, h: 0 };   // 上一次真正生效的宠物尺寸（算"旧中心"用）
+  var lastFitWin = null;             // 上一次生效后的窗口位置/尺寸
+  var lastFitCenter = null;          // 上一次请求用的宠物屏幕中心
+
+  function petRectCss() {
+    var hit = document.getElementById("model-hit");
+    if (!hit) return null;
+    var r = hit.getBoundingClientRect();
+    if (!r || !(r.width > 4) || !(r.height > 4)) return null;
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  }
+
+  function requestWindowFit() {
+    if (!WIN_FIT.on || PIXEL_MODE) return;
+    if (!window.petDesktop || typeof window.petDesktop.fitPetWindow !== "function") return;
+    if (winFitTimer) clearTimeout(winFitTimer);
+    winFitTimer = setTimeout(applyWindowFit, 16);
+  }
+  window.petRequestWindowFit = requestWindowFit;
+
+  function applyWindowFit() {
+    winFitTimer = null;
+    if (!WIN_FIT.on || PIXEL_MODE || !model) return;
+    syncModelHit();
+    var r = petRectCss();
+    if (!r) return;
+    var barOpen = document.body.classList.contains("ask-open");
+    var petW = Math.round(r.w), petH = Math.round(r.h);
+    /* 以"变之前那只宠物"的屏幕中心为基点：
+       宠物是先在旧窗口里原地放大的（左上角钉在 20/60），如果拿放大后的中心当基点，
+       窗口只会往下/往右长，看着像宠物从头顶往下掉。用上一次真正生效的尺寸算旧中心，
+       窗口就会绕着宠物中心对称地长。 */
+    var prevW = isFinitePositive(lastFitPet.w) ? lastFitPet.w : petW;
+    var prevH = isFinitePositive(lastFitPet.h) ? lastFitPet.h : petH;
+    /* 中心点"粘住"：窗口没被别人动过（没拖动、没被外部改尺寸）就一直沿用上次算的那个中心，
+       否则每格滚轮都按 screenX + 宠物尺寸/2 重算，像素抖动会一点点往一个方向爬。 */
+    var sx = Math.round(window.screenX), sy = Math.round(window.screenY);
+    var untouched = !!lastFitWin && lastFitCenter
+      && sx === lastFitWin.x && sy === lastFitWin.y
+      && window.innerWidth === lastFitWin.w && window.innerHeight === lastFitWin.h;
+    var cxScreen, cyScreen;
+    if (untouched) {
+      cxScreen = lastFitCenter.x;
+      cyScreen = lastFitCenter.y;
+    } else {
+      cxScreen = Math.round(sx + WIN_FIT.side + prevW / 2);
+      cyScreen = Math.round(sy + WIN_FIT.top + prevH / 2);
+    }
+    var key = petW + "x" + petH + "@" + Math.round(cxScreen) + "," + Math.round(cyScreen) + (barOpen ? "+bar" : "");
+    if (key === winFitKey || winFitInFlight) return;
+    winFitKey = key;
+    winFitInFlight = true;
+    Promise.resolve(window.petDesktop.fitPetWindow({
+      petW: petW, petH: petH, cxScreen: cxScreen, cyScreen: cyScreen, barOpen: barOpen
+    })).then(function (res) {
+      winFitInFlight = false;
+      if (!res || !res.ok) return;
+      // 记下"真正生效的宠物尺寸 + 窗口位置"，下一轮据此算旧中心
+      lastFitPet = {
+        w: res.capped ? Math.min(petW, res.maxPetW) : petW,
+        h: res.capped ? Math.min(petH, res.maxPetH) : petH
+      };
+      lastFitWin = { x: res.x, y: res.y, w: res.w, h: res.h };
+      lastFitCenter = { x: cxScreen, y: cyScreen };
+      if (!res.capped) { winFitRound = 0; return; }
+      // 撞到工作区 60%：把宠物比例缩到刚好装得下，别继续放大
+      if (winFitRound >= 3 || !isFinitePositive(lastScale)) { winFitRound = 0; return; }
+      var roomW = Math.max(80, res.maxW - WIN_FIT.side * 2);
+      var roomH = Math.max(80, res.maxH - WIN_FIT.top - WIN_FIT.bottom - (barOpen ? WIN_FIT.askExtra : 0));
+      var k = Math.min(roomW / petW, roomH / petH, 1);
+      if (!(k < 0.995)) { winFitRound = 0; return; }
+      winFitRound += 1;
+      winFitKey = "";
+      applyScale(clampScale(lastScale * k));
+      try { localStorage.setItem("pet.zoom", String(userZoom)); } catch (e) {}
+    }).catch(function (err) {
+      winFitInFlight = false;
+      console.warn("[window] 窗口适配失败：", err);
+    });
+  }
 
   /* 全屏模式下 window 尺寸变了：画布跟着改，模型重排 */
   window.addEventListener("resize", function () {
@@ -7902,17 +8387,14 @@ function getPetRectRaw() {
     try { resize(); } catch (e) { fit(); }
   };
 
-  /* ---------- 聊天放在模型下方 ----------
-     body.pet-full.chat-on 时，模型容器底边抬起"聊天高度 + 16px"，聊天卡固定在下半部分。
-     模型只按剩下的高度等比缩放、水平居中不变 → 不遮挡、也不左右/上下跳。
-     启动时聊天默认展开，这里补一次 body 类同步（不碰窗口尺寸）。 */
+  /* ---------- 聊天不再占布局 ----------
+     对话改成"头顶气泡 + 宠物底下的一行输入条"，聊天卡整个退出布局：
+     这里只负责把 chat-on 清掉（否则 --chat-reserve 会把宠物位压成半截），再重排一次。 */
   setTimeout(function () {
     try {
       if (!document.body.classList.contains("pet-full")) return;
-      var panel = document.getElementById("chat-panel");
-      var hidden = !!(panel && (panel.classList.contains("is-hidden") || panel.style.display === "none"));
-      document.body.classList.toggle("chat-on", !hidden);
-      if (!hidden && typeof window.petRefit === "function") window.petRefit();
+      document.body.classList.remove("chat-on");
+      if (typeof window.petRefit === "function") window.petRefit();
     } catch (e) { console.warn("[chat] 启动同步布局失败：", e); }
   }, 1600);
 
@@ -7929,6 +8411,9 @@ function getPetRectRaw() {
       Math.max(1, Math.round(container.clientHeight * STAGE_MULT))
     );
     fit();
+    // 窗口尺寸一变就立刻重算命中盒并发给主进程，别等 100ms 心跳
+    syncModelHit();
+    requestRectSync();
   }
 
   /* DPR 变化不会触发 ResizeObserver（尺寸没变），单独盯一下 */
@@ -7965,11 +8450,19 @@ function getPetRectRaw() {
      模型放大时像素不会立刻糊，居中坐标也按 2 倍算，不容易被边缘切掉。 */
   var STAGE_MULT = 2;
   window.STAGE_MULT = STAGE_MULT;
+  /* 小窗口跟宠：窗口 360×420，宠物按"短边 88%"摆正、脚底离窗口底 16px。
+     全屏覆盖那套贴合规则（按容器高度 82% 撑满）在这里会把宠物撑爆 + 顶出窗口。 */
+  var SMALL_WIN = true;
 
-  // 全屏透明覆盖：Electron 里让布局变成"浮层"，浏览器里保持原来的双栏
+  // 小窗口跟宠：Electron 里让布局变成"浮层"，浏览器里保持原来的双栏
   if (window.petDesktop) {
     loadModelOffset();
+    // 小窗口（360×420）：拖动 = 拖窗口本身，宠物在窗口里的位置不变（preload 的 win:drag-*）。
     try { if (window.petDesktop.setModelDrag) window.petDesktop.setModelDrag(false); } catch (e) {}
+    // 窗口只有宠物大一块，历史遗留的"全屏偏移"会把宠物顶到窗口边上 —— 回到居中。
+    MODEL_OFF.x = 0;
+    MODEL_OFF.y = 0;
+    saveModelOffset();
   }
 
   function createStage() {
@@ -8051,6 +8544,27 @@ function getPetRectRaw() {
   var pixelTimer = null;          // 转身 / 停顿的定时器
   var pixelWalk = null;           // 走动参数
   var pixelWalkOffset = 0;        // 走动产生的舞台单位横向偏移
+  var winPushBusy = false;        // 窗口推送是否在飞行中（主进程节流 30 次/秒）
+  var winPushPending = 0;         // 没发出去的横向位移（CSS px），攒到下一帧一起推
+  /* 小窗口模式下把"走一步"变成"推窗口一步"：宠物在窗口里的位置保持不变 */
+  function pushWindowBy(dxCss) {
+    if (!isFinite(dxCss)) return;
+    winPushPending += dxCss;
+    if (winPushBusy || Math.abs(winPushPending) < 0.05) return;
+    var take = winPushPending;
+    winPushPending = 0;
+    winPushBusy = true;
+    var p = null;
+    try { p = window.petDesktop.moveWindowBy(take, 0); } catch (e) { p = null; }
+    Promise.resolve(p).then(function (moved) {
+      winPushBusy = false;
+      var actual = isFinite(moved) ? moved : 0;
+      if (Math.abs(actual) < Math.abs(take)) {
+        // 窗口被工作区边缘挡住：没走掉的距离交回本地，pixelApplyX 夹紧后会触发翻身
+        pixelWalkOffset += (take - actual) * STAGE_MULT;
+      }
+    }, function () { winPushBusy = false; });
+  }
   var pixelBaseY = 0;             // 脚底基准 y（舞台单位），起伏在它上面加
   var pixelStepIdx = 0;           // 当前步态帧（0 / 1）
   var pixelLastTick = 0;          // 走动积分用的时间戳
@@ -8170,6 +8684,59 @@ function getPetRectRaw() {
       }
       fitPixel();
     }, 220);
+  }
+
+  /* ---------- 像素版：算出"立绘真正画到的范围"（帧内透明留白要扣掉） ----------
+     只扫 idle 那组帧：walk 帧在画布里是左对齐重画的（ink 从 x=0 起），
+     混进来会把命中盒往左撑出 ~45px，站着的时候又变成"宠物旁边点不到后面"。
+     站姿是常态，走动是几秒的瞬态，按站姿算最稳。结果缓存在 pixelInkCache。 */
+  var pixelInkCache = null;
+  function pixelInkBox() {
+    if (pixelInkCache) return pixelInkCache;
+    if (!model || !model.__pixel || !pixelAnims) return null;
+    var list = [];
+    ["idle", "turn"].forEach(function (k) {
+      (pixelAnims[k] || []).forEach(function (t) { if (t) list.push(t); });
+    });
+    if (!list.length) return null;
+    var texW = 0, texH = 0;
+    list.forEach(function (t) {
+      if (t.width > texW) texW = t.width;
+      if (t.height > texH) texH = t.height;
+    });
+    if (!isFinitePositive(texW) || !isFinitePositive(texH)) return null;
+
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, scanned = 0;
+    var cv = document.createElement("canvas");
+    var cx = cv.getContext("2d", { willReadFrequently: true });
+    list.forEach(function (t) {
+      try {
+        var base = t.baseTexture, res = base && base.resource;
+        var src = res && (res.source || res);
+        if (!src || !(src.width > 0)) return;
+        var f = t.frame;
+        var fw = Math.round(f.width), fh = Math.round(f.height);
+        if (!(fw > 0) || !(fh > 0)) return;
+        if (cv.width !== fw) cv.width = fw;
+        if (cv.height !== fh) cv.height = fh;
+        cx.clearRect(0, 0, fw, fh);
+        cx.drawImage(src, Math.round(f.x), Math.round(f.y), fw, fh, 0, 0, fw, fh);
+        var px = cx.getImageData(0, 0, fw, fh).data;
+        for (var y = 0; y < fh; y++) {
+          for (var x = 0; x < fw; x++) {
+            if (px[(y * fw + x) * 4 + 3] <= 8) continue;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+        scanned++;
+      } catch (e) { /* 读不到像素（被安全策略拦）就跳过着张帧 */ }
+    });
+    if (!scanned || minX === Infinity) return null;
+    pixelInkCache = { minX: minX, minY: minY, maxX: maxX + 1, maxY: maxY + 1, texW: texW, texH: texH };
+    return pixelInkCache;
   }
 
   /* ---------- 动画切换 ---------- */
@@ -8310,13 +8877,19 @@ function getPetRectRaw() {
     });
   }
 
-  /* 走动积分：方向 × 速度 × dt，撞到边缘先翻身再继续走 */
+  /* 走动积分：方向 × 速度 × dt，撞到边缘先翻身再继续走。
+     小窗口模式下"走路"改成推窗口：宠物在窗口里的位置不动，窗口带着它走遍屏幕；
+     窗口被工作区边缘挡住时，没挪动的余量交回 pixelWalkOffset，由 pixelApplyX 夹紧 → 翻身。 */
   function pixelWalkTick(dt) {
     if (pixelState !== "walk" || !pixelWalk || !model) return;
     pixelWalk.elapsed += dt * 1000;
-    var step = pixelWalk.dir * pixelWalk.speed * STAGE_MULT * dt;   // 舞台单位
-    pixelWalkOffset += step;
-    pixelWalk.travel += Math.abs(step) / STAGE_MULT;                // 换算回 CSS px
+    var stepCss = pixelWalk.dir * pixelWalk.speed * dt;             // CSS px
+    pixelWalk.travel += Math.abs(stepCss);
+    if (window.petDesktop && window.petDesktop.moveWindowBy) {
+      pushWindowBy(stepCss);
+    } else {
+      pixelWalkOffset += stepCss * STAGE_MULT;                      // 浏览器里没有窗口，退回原地走
+    }
 
     var r = pixelApplyX();
     if (r.clamped) {
@@ -8462,9 +9035,15 @@ function getPetRectRaw() {
       var h = container.clientHeight * STAGE_MULT;
       if (!isFinitePositive(w) || !isFinitePositive(h)) return;
 
-      var cssScale = (container.clientHeight * PIXEL_FILL) / PIXEL_TEX;
+      var cssScale;
+      if (SMALL_WIN) {
+        // 小窗口：短边 88% 定尺寸，不打 PIXEL_CSS_MIN/MAX 那套全屏夹取
+        cssScale = (Math.min(container.clientWidth, container.clientHeight) * 0.88) / PIXEL_TEX;
+      } else {
+        cssScale = (container.clientHeight * PIXEL_FILL) / PIXEL_TEX;
+      }
       if (!isFinitePositive(cssScale)) cssScale = PIXEL_CSS_MIN;
-      cssScale = Math.max(PIXEL_CSS_MIN, Math.min(PIXEL_CSS_MAX, cssScale));
+      if (!SMALL_WIN) cssScale = Math.max(PIXEL_CSS_MIN, Math.min(PIXEL_CSS_MAX, cssScale));
       pixelCssScale = cssScale;
       pixelBaseScale = cssScale * STAGE_MULT;    // 舞台是容器的 2 倍超采样
       if (!isFinitePositive(pixelBaseScale)) return;
@@ -8483,7 +9062,7 @@ function getPetRectRaw() {
       MODEL_OFF.y = Math.max(-maxY, Math.min(maxY, MODEL_OFF.y));
 
       model.scale.set(pixelFlipX ? -scale : scale, scale);
-      pixelBaseY = h * 0.96 + MODEL_OFF.y * STAGE_MULT;          // 脚底基准，走路时不变
+      pixelBaseY = (SMALL_WIN ? h - 16 * STAGE_MULT : h * 0.96) + MODEL_OFF.y * STAGE_MULT;   // 脚底基准，走路时不变
       model.position.y = pixelBaseY + pixelBobOffset();           // 起伏只加 0 / -1px
       pixelApplyX();
       lastScale = scale;

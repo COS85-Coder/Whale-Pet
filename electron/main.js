@@ -59,10 +59,17 @@ const PROJECT_ROOT = (() => {
   return path.dirname(process.execPath);
 })();
 
-const WINDOW_WIDTH = 460;
-const WINDOW_HEIGHT = 800;
+const WINDOW_WIDTH = 360;
+const WINDOW_HEIGHT = 480;         // 下 420 给宠物，上 60 给气泡区
+const WINDOW_MARGIN = 24;          // 首次出现时离工作区右下角的距离
 
 let win = null;
+/* 小窗口跟宠模式：窗口 360×480（上 60 气泡带 + 下 420 宠物位）；宠物在窗口里居中，
+   走动 / 被拖动时窗口跟着挪，宠物在窗口里的相对位置不变。
+   全屏覆盖（FULL_COVER）已废弃，保留开关便于回滚。 */
+const FULL_COVER = false;
+/* 窗口尺寸锁死：页面请求改高度 / 撑大窗口一律忽略（皮肤切换、滚轮缩放都只改模型） */
+const WINDOW_FIXED = true;
 let rendererAlive = true;   // 渲染进程是否还活着（false 时不要再往页面 send）
 let tray = null;
 let backendChild = null;     // 只有我们自己拉起来的才负责关掉
@@ -794,12 +801,14 @@ function passthrough() {
 }
 
 function createWindow() {
-  // 常态使用紧凑窗口，按住模型身体即可拖动窗口；放大态再扩展到工作区。
+  // 小窗口跟宠：窗口只有宠物那么大一块，宠物在窗口里居中；
+  // 窗口跟着宠物走，鼠标穿透只在窗口这一小块生效，不会盖住整个桌面。
   const wa = screen.getPrimaryDisplay().workArea;
-  const width = Math.min(460, wa.width);
-  const height = Math.min(800, wa.height);
-  const x = Math.round(wa.x + wa.width - width - 24);
-  const y = Math.round(wa.y + wa.height - height - 24);
+  const width = WINDOW_WIDTH;
+  const height = WINDOW_HEIGHT;
+  // 默认贴在工作区右下角，留出边距，别压到任务栏
+  const x = Math.max(wa.x, wa.x + wa.width - width - WINDOW_MARGIN);
+  const y = Math.max(wa.y, wa.y + wa.height - height - WINDOW_MARGIN);
 
   win = new BrowserWindow({
     width, height, x, y,
@@ -891,7 +900,7 @@ function createTray() {
   tray.on('double-click', () => win && (win.isVisible() ? win.hide() : win.show()));
 }
 
-// 托盘菜单要能反映"强制穿透"的当前状态，所以单独抽出来，状态一变就重建
+// 托盘菜单只反映游戏模式的勾选状态，状态一变就重建
 function refreshTrayMenu() {
   if (!tray) return;
   const menu = Menu.buildFromTemplate([
@@ -900,7 +909,6 @@ function refreshTrayMenu() {
       click: () => {
         if (!win) return;
         if (!win.isVisible()) win.show();
-        setForcePassthrough(false);
         setPassthrough(false);
         win.webContents.send('settings:open');
       },
@@ -910,7 +918,6 @@ function refreshTrayMenu() {
       click: () => {
         if (!win) return;
         if (!win.isVisible()) win.show();
-        setForcePassthrough(false);
         setPassthrough(false);
         win.webContents.send('pet:feed');
       },
@@ -921,7 +928,6 @@ function refreshTrayMenu() {
       click: () => {
         if (!win || !isPixelSkin()) return;
         if (!win.isVisible()) win.show();
-        setForcePassthrough(false);
         setPassthrough(false);
         win.webContents.send('pet:walk');
       },
@@ -942,19 +948,6 @@ function refreshTrayMenu() {
       },
     },
     { type: 'separator' },
-    {
-      // 真·强制穿透：开着的时候鼠标完全穿过窗口，自动探针不许覆盖
-      label: '🔒 强制鼠标穿透（Ctrl+Shift+P 解除）',
-      type: 'checkbox',
-      checked: forcePassthrough,
-      click: (item) => setForcePassthrough(item.checked),
-    },
-    {
-      // 救命档：整窗可点，用来从"穿透点不到"里救回来
-      label: '🖱️ 锁定窗口可点（自动切换暂停）',
-      click: () => togglePassthrough(),
-    },
-    { type: 'separator' },
     { label: '❌ 退出程序', click: () => quitApp() },
   ]);
   tray.setContextMenu(menu);
@@ -962,7 +955,6 @@ function refreshTrayMenu() {
 
 function setPassthrough(ignore) {
   if (!win || win.isDestroyed()) return;
-  if (forcePassthrough) return;             // 手动穿透锁定期间，别的路径不许改窗口穿透
   if (draggingWin && ignore) return;        // 拖拽窗口期间不允许被改回穿透
   // 一次性"推一把"：立刻切成指定状态，保持 1.2s 后交回自动判定（命中盒 + 滞回）。
   // 快捷键 Ctrl+Alt+M / N、托盘的「打开设置面板 / 喂饭」都走这里 ——
@@ -1079,75 +1071,18 @@ ipcMain.on('win:ui-lock', (_evt, on) => {
   passthrough().setHold('ui', uiLock ? STATE.INTERACTIVE : null);
 });
 
-// 手动逃生开关（右键菜单 / 托盘）
-//   自动档：光标指着 UI 才可点，其余时候穿透
-//   锁定档：整窗不穿透，怎么点都有反应（自动逻辑卡死时的救命档）
-let manualPassthrough = false;
 // 页面侧 UI 锁（右键菜单/设置面板开着）：40ms 光标探针不许把窗口打回穿透，
 // 否则菜单刚弹出来、光标稍微偏一点就被判"离开窗口"→ setIgnoreMouseEvents(true)
 // → 菜单项点一下直接漏到桌面。
 let uiLock = false;
 
-// --------------------------------------------------------------------------- //
-// 手动优先锁定：强制穿透（Manual Lock）                                       //
-//   和上面那个"锁定可点"相反 —— 这个是"整窗彻底穿透"，鼠标怎么移都不会被    //
-//   40ms 探针 / 页面 hover 判定打回可点。只能靠 Ctrl+Shift+P 或托盘解除，      //
-//   否则一旦开启，窗口就收不到任何点击，连右键菜单都点不开（防死锁靠快捷键）。 //
-// --------------------------------------------------------------------------- //
-let forcePassthrough = false;
-// 锁定时唯一的例外：光标停在小锁按钮上 → 临时把窗口变回可点，移开立刻恢复穿透
-let lockHover = false;
-
-function setForcePassthrough(on) {
-  forcePassthrough = !!on;
-  lockHover = false;
-  if (win && !win.isDestroyed()) {
-    if (forcePassthrough) {
-      draggingWin = false;              // 清掉可能残留的拖拽态
-      manualPassthrough = false;        // 两种手动档互斥，免得状态打架
-      uiLock = false;
-    }
-    // 所有强制来源都以 hold 的形式交给状态机，优先级见 HOLD_PRIORITY
-    const m = passthrough();
-    m.setHold('lock', null);
-    m.setHold('manual', manualPassthrough ? STATE.INTERACTIVE : null);
-    m.setHold('ui', uiLock ? STATE.INTERACTIVE : null);
-    m.setHold('drag', null);
-    m.setHold('force', forcePassthrough ? STATE.IGNORING : null);
-    // 页面必须知道锁开了：它据此决定要不要把 hover 判定发过来
-    try { win.webContents.send('passthrough:manual', forcePassthrough); } catch { /* ignore */ }
-  }
-  refreshTrayMenu();
-  console.log('[passthrough] 强制穿透 ->', forcePassthrough ? 'ON（Ctrl+Shift+P 解除）' : 'OFF');
-}
-
-function toggleForcePassthrough() {
-  setForcePassthrough(!forcePassthrough);
-}
-
-ipcMain.on('win:manual-passthrough', (_evt, on) => setForcePassthrough(on));
-ipcMain.on('win:toggle-manual-passthrough', () => toggleForcePassthrough());
-
-// 页面判定"光标正停在小锁按钮上"：锁定时唯一允许的交互例外
-ipcMain.on('win:lock-hover', (_evt, on) => {
-  if (!win || win.isDestroyed() || !forcePassthrough) return;
-  lockHover = !!on;
-  passthrough().setHold('lock', lockHover ? STATE.INTERACTIVE : null);
-  console.log('[passthrough] 小锁例外 ->', lockHover ? '临时可点' : '恢复穿透');
-});
-
-function togglePassthrough() {
-  if (forcePassthrough) return;          // 强制穿透锁着的时候，别用"可点"档去覆盖它
-  manualPassthrough = !manualPassthrough;
-  if (win && !win.isDestroyed()) {
-    if (manualPassthrough) draggingWin = false;   // 清掉可能残留的拖拽态
-    passthrough().setHold('manual', manualPassthrough ? STATE.INTERACTIVE : null);
-    win.webContents.send('win:passthrough-state', manualPassthrough);
-  }
-  console.log('[passthrough] 手动切换 ->', manualPassthrough ? "锁定可点" : "自动");
-}
-
-ipcMain.on('win:toggle-passthrough', () => togglePassthrough());
+// 这里原来有两个"手动干预档"，都删了：
+//   ① 「🔒/🔓 穿透锁」（页面小锁）—— 名字和行为反着，早前的迭代就删掉了；
+//   ② 「🖱️ 锁定窗口可点（自动切换暂停）」—— 一按就把整窗变成不穿透，
+//      后果是后面的软件全点不到、桌宠也拖不动，双击还会选中文字弹系统划词工具条。
+// 现在穿透完全由命中盒自动判定（矩形 + 滞回 + 各档 hold）；真要应急，
+// 键盘还有 CmdOrCtrl+Alt+M（强制穿透）/ +N（恢复）两个一次性通道，
+// 都是「推一把、1.2s 后交回自动判定」，不会把窗口留在某个常驻档里。
 
 // --------------------------------------------------------------------------- //
 // 游戏模式                                                                     //
@@ -1190,7 +1125,6 @@ function buildContextMenu() {
       click: () => {
         if (!win) return;
         if (!win.isVisible()) win.show();
-        setForcePassthrough(false);
         setPassthrough(false);
         win.webContents.send('settings:open');
       },
@@ -1200,7 +1134,6 @@ function buildContextMenu() {
       click: () => {
         if (!win) return;
         if (!win.isVisible()) win.show();
-        setForcePassthrough(false);
         setPassthrough(false);
         win.webContents.send('pet:feed');
       },
@@ -1211,7 +1144,6 @@ function buildContextMenu() {
       click: () => {
         if (!win || !isPixelSkin()) return;
         if (!win.isVisible()) win.show();
-        setForcePassthrough(false);
         setPassthrough(false);
         win.webContents.send('pet:walk');
       },
@@ -1230,17 +1162,6 @@ function buildContextMenu() {
         if (!win) return;
         win.isVisible() ? win.hide() : win.show();
       },
-    },
-    { type: 'separator' },
-    {
-      label: '🔒 强制鼠标穿透（Ctrl+Shift+P 解除）',
-      type: 'checkbox',
-      checked: forcePassthrough,
-      click: (item) => setForcePassthrough(item.checked),
-    },
-    {
-      label: '🖱️ 锁定窗口可点（自动切换暂停）',
-      click: () => togglePassthrough(),
     },
     { type: 'separator' },
     { label: '❌ 退出程序', click: () => quitApp() },
@@ -1289,7 +1210,8 @@ let dragOrigin = null;   // { x, y, sx, sy}：窗口初始位置 + 按下时的�
 let draggingWin = false; // 拖拽期间禁止任何"打开穿透"的请求
 
 ipcMain.on('win:drag-start', (_evt, pos) => {
-  if (!win || win.isDestroyed() || manualPassthrough || forcePassthrough) return;
+  if (!win || win.isDestroyed()) return;
+  if (FULL_COVER) return;   // 全屏覆盖：窗口钉死在屏幕上，拖动由 preload 改成挪模型
   draggingWin = true;
   passthrough().setHold('drag', STATE.INTERACTIVE);   // 拖拽期间绝不允许被打回穿透
   if (win.isMinimized()) win.restore();
@@ -1307,11 +1229,103 @@ ipcMain.on('win:drag-start', (_evt, pos) => {
   win.webContents.send('pet:cry', true);
 });
 
+/* 窗口移动节流：每秒最多 30 次 setBounds（拖动和跟宠共用同一条预算），
+   拖动是"绝对目标点 + 合并尾帧"，跟宠是"增量 + 返回真实位移"。 */
+const WIN_MOVE_MIN_MS = 1000 / 30;
+let lastWinMoveAt = 0;
+let pendingDragTarget = null;
+let dragMoveTimer = null;
+
+function clampToWorkArea(x, y, w, h) {
+  const { workArea } = screen.getDisplayMatching({ x, y, width: w, height: h });
+  return {
+    x: Math.round(Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - w))),
+    y: Math.round(Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - h))),
+  };
+}
+
+function flushDragMove() {
+  dragMoveTimer = null;
+  if (!pendingDragTarget || !win || win.isDestroyed()) { pendingDragTarget = null; return; }
+  const wait = WIN_MOVE_MIN_MS - (Date.now() - lastWinMoveAt);
+  if (wait > 0) { dragMoveTimer = setTimeout(flushDragMove, Math.ceil(wait)); return; }
+  lastWinMoveAt = Date.now();
+  const target = pendingDragTarget;
+  pendingDragTarget = null;
+  const b = win.getBounds();
+  const pos = clampToWorkArea(target.x, target.y, b.width, b.height);
+  safeSetBounds({ x: pos.x, y: pos.y, width: b.width, height: b.height });
+}
+
 ipcMain.on('win:drag-move', (_evt, pos) => {
   if (!win || win.isDestroyed() || !dragOrigin || !pos) return;
-  const x = Math.round(dragOrigin.x + (pos.screenX - dragOrigin.sx));
-  const y = Math.round(dragOrigin.y + (pos.screenY - dragOrigin.sy));
-  win.setPosition(x, y, false);             // false = 不做动画，跟手
+  if (FULL_COVER) return;   // 同上：窗口不许动
+  pendingDragTarget = {
+    x: Math.round(dragOrigin.x + (pos.screenX - dragOrigin.sx)),
+    y: Math.round(dragOrigin.y + (pos.screenY - dragOrigin.sy)),
+  };
+  if (!dragMoveTimer) flushDragMove();
+});
+
+/* 跟宠：页面要把窗口往某个方向推 dx/dy（CSS px）。
+   返回真实移动的水平距离——被工作区边界挡住时返回 0，页面据此把余量交回本地夹紧，
+   从而在屏幕边缘触发"翻身"。
+
+   合流（覆盖式，不排队）：同一时刻只留一份"待执行位移"。
+   新请求直接顶掉还没执行的那份，到点只按最新的那份 setBounds 一次 ——
+   拖得越快也不会越落越远，落后量永远不超过一个间隔。
+   被顶掉的请求不是失败：按"已按请求让位"结算（回告自己的 dx），
+   否则页面会把"被合并"当成"撞到屏幕边缘"，疯狂误翻身。
+   真正执行的那一份才回真实位移，边缘判定只由它负责。 */
+let pendingMove = null;        // { dx, dy, resolve, timer }
+let moveResidueX = 0;          // 不足 1px 的零头留到下一批，避免慢速平移被抹成 0
+let moveResidueY = 0;
+
+function settleSuperseded(job) {
+  // 被新请求覆盖：没有真实移动数据，按请求值结算
+  if (job && typeof job.resolve === 'function') job.resolve(job.dx || 0);
+}
+
+function flushPendingMove() {
+  const job = pendingMove;
+  pendingMove = null;
+  if (!job) return;
+  if (!win || win.isDestroyed()) {
+    moveResidueX = 0;
+    moveResidueY = 0;
+    job.resolve(0);
+    return;
+  }
+  lastWinMoveAt = Date.now();
+  const tdx = Math.round(job.dx + moveResidueX);
+  const tdy = Math.round(job.dy + moveResidueY);
+  moveResidueX = job.dx + moveResidueX - tdx;
+  moveResidueY = job.dy + moveResidueY - tdy;
+  if (!tdx && !tdy) { job.resolve(job.dx); return; }   // 只攒了零头：没被挡住，按请求值结算
+  const b = win.getBounds();
+  const pos = clampToWorkArea(b.x + tdx, b.y + tdy, b.width, b.height);
+  const movedX = pos.x - b.x;
+  const movedY = pos.y - b.y;
+  if (movedX || movedY) safeSetBounds({ x: pos.x, y: pos.y, width: b.width, height: b.height });
+  job.resolve(movedX);
+}
+
+ipcMain.handle('win:move-by', (_evt, delta) => {
+  if (!win || win.isDestroyed()) return 0;
+  const dx = Number(delta && delta.dx) || 0;
+  const dy = Number(delta && delta.dy) || 0;
+  if (!dx && !dy) return 0;
+  return new Promise((resolve) => {
+    if (pendingMove) {
+      // 还没执行的那份被顶掉：结算掉它的调用方，位置以本次为准
+      settleSuperseded(pendingMove);
+      pendingMove = { dx, dy, resolve, timer: pendingMove.timer };
+      return;
+    }
+    const wait = Math.max(0, WIN_MOVE_MIN_MS - (Date.now() - lastWinMoveAt));
+    const timer = setTimeout(flushPendingMove, Math.ceil(wait));
+    pendingMove = { dx, dy, resolve, timer };
+  });
 });
 
 ipcMain.on('win:drag-end', () => {
@@ -1319,6 +1333,46 @@ ipcMain.on('win:drag-end', () => {
   draggingWin = false;
   passthrough().setHold('drag', null);              // 交回自动判定（滞回生效）
   if (win && !win.isDestroyed()) win.webContents.send('pet:cry', false);
+});
+
+/* 气泡放不下三行时，点气泡开一个普通窗口看全文。
+   用独立的小窗（有标题栏、可拖可关），不走桌宠那套透明/穿透。 */
+let readerWin = null;
+function escapeHtmlText(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+ipcMain.on('pet:open-text', (_evt, payload) => {
+  const text = String((payload && payload.text) || "");
+  if (!text) return;
+  if (readerWin && !readerWin.isDestroyed()) { readerWin.close(); readerWin = null; }
+  const body = `<pre class="t">${escapeHtmlText(text)}</pre>`;
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>鲸娘的完整回答</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; padding: 18px 20px 22px; background: #f7fbff; color: #22303f;
+         font: 14px/1.75 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
+  .t { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
+  ::selection { background: #cfe6ff; }
+</style></head><body>${body}</body></html>`;
+  readerWin = new BrowserWindow({
+    width: 460,
+    height: 620,
+    minWidth: 320,
+    minHeight: 240,
+    title: "鲸娘的完整回答",
+    autoHideMenuBar: true,
+    backgroundColor: "#f7fbff",
+    skipTaskbar: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  readerWin.on("closed", () => { readerWin = null; });
+  readerWin.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)).catch((err) => {
+    console.error("[reader] 打开全文窗口失败：", err && err.message);
+  });
 });
 
 /* 左上角图标拖拽：窗口被缩成小条时也能拖动
@@ -1329,6 +1383,7 @@ let iconDragOrigin = null;
 
 ipcMain.on('win:drag-from-icon-start', (_evt, pos) => {
   if (!win || win.isDestroyed() || !pos) return;
+  if (FULL_COVER) return;   // 全屏覆盖：图标组不能再拖着窗口跑
   try {
     iconDragOrigin = {
       x: win.getBounds().x,
@@ -1399,6 +1454,7 @@ ipcMain.on('backend:restart', async () => {
 
 ipcMain.on('win:set-height', (_evt, want) => {
   if (!win || win.isDestroyed()) return;
+  if (WINDOW_FIXED) return;   // 小窗口固定尺寸：皮肤尺寸差异交给模型缩放
   // 刚切完皮肤：页面自己会请求 940 / 800，会跟"切换前后 rect 不变"打架。
   // 这里短暂压掉这条通道（只影响高度，渲染/气泡/走动都不碰）。
   if (Date.now() < suppressHeightUntil) {
@@ -1453,6 +1509,10 @@ function safeSetBounds(bounds) {
 
 ipcMain.on('win:content-size', (_evt, size) => {
   if (!win || win.isDestroyed() || !size) return;
+  if (WINDOW_FIXED) {   // 小窗口固定 360×420：滚轮缩放只改模型大小，不许缩窗口
+    console.log('[window] 全屏覆盖：忽略内容尺寸请求', size);
+    return;
+  }
   try {
     const cur = win.getBounds();
     const { workArea } = screen.getDisplayMatching(cur);
@@ -1478,6 +1538,71 @@ ipcMain.on('win:content-size', (_evt, size) => {
     console.log('[window] 内容尺寸 →', targetW + 'x' + targetH);
   } catch (err) {
     console.error('[window] win:content-size 异常:', err && err.message);
+  }
+});
+
+/* 窗口跟着宠物走：窗口尺寸 = 宠物实际尺寸 + 固定边距。
+   - 宽：左右各 20；高：上 60（气泡带）+ 下 16（脚底），输入条打开时再多 44
+   - 以宠物当前中心为基点外扩/收缩，宠物在屏幕上不跳位
+   - 上限 = 工作区 60%：超了就把窗口钉在上限，并回告 capped / maxW / maxH，
+     页面据此把宠物比例卡在最大档，不再继续放大
+   - 窗口是无边框透明窗，getBounds 的宽高就是内容尺寸 */
+const PET_FIT = { side: 20, top: 60, bottom: 16, askExtra: 44, maxRatio: 0.6 };
+
+ipcMain.handle('win:fit-pet', (_evt, req) => {
+  if (!win || win.isDestroyed() || !req) return { ok: false };
+  try {
+    const petW = Math.round(Number(req.petW));
+    const petH = Math.round(Number(req.petH));
+    if (!Number.isFinite(petW) || !Number.isFinite(petH) || petW < 20 || petH < 20) {
+      return { ok: false };
+    }
+    const barOpen = !!req.barOpen;
+    const padTop = PET_FIT.top;
+    const padBottom = PET_FIT.bottom + (barOpen ? PET_FIT.askExtra : 0);
+    const cur = win.getBounds();
+    const { workArea } = screen.getDisplayMatching(cur);
+    const maxW = Math.round(workArea.width * PET_FIT.maxRatio);
+    const maxH = Math.round(workArea.height * PET_FIT.maxRatio);
+    const maxPetW = maxW - PET_FIT.side * 2;
+    const maxPetH = maxH - padTop - padBottom;
+
+    const wantW = petW + PET_FIT.side * 2;
+    const wantH = petH + padTop + padBottom;
+    /* 下限 200×200 与 safeSetBounds 保持一致：否则页面拿到的是"请求值"、
+       实际窗口被抬到 200，两边对不上会让中心点一点点漂。 */
+    const w = Math.max(200, Math.min(wantW, maxW));
+    const h = Math.max(200, Math.min(wantH, maxH));
+    const capped = w < wantW || h < wantH;
+    /* 定位用"最终真正生效的宠物尺寸"：被 60% 上限卡住时窗口只有 maxPet 那么大，
+       页面随后会把宠物缩到 maxPet，用请求值算中心会让窗口每格往上飘半截。 */
+    const effPetW = Math.min(petW, Math.max(20, maxPetW));
+    const effPetH = Math.min(petH, Math.max(20, maxPetH));
+
+    // 宠物中心在屏幕上的位置保持不变（页面给的是"变之前那只宠物"的屏幕中心）
+    let x = cur.x;
+    let y = cur.y;
+    const cxScreen = Number(req.cxScreen);
+    const cyScreen = Number(req.cyScreen);
+    if (Number.isFinite(cxScreen) && Number.isFinite(cyScreen)) {
+      x = Math.round(cxScreen - (PET_FIT.side + effPetW / 2));
+      y = Math.round(cyScreen - (padTop + effPetH / 2));
+    }
+    const pos = clampToWorkArea(x, y, w, h);
+
+    const same = Math.abs(w - cur.width) < 1 && Math.abs(h - cur.height) < 1
+      && pos.x === cur.x && pos.y === cur.y;
+    if (!same) {
+      safeSetBounds({ x: pos.x, y: pos.y, width: w, height: h });
+      console.log('[window] 跟宠尺寸 →', w + 'x' + h, capped ? '(已到 60% 上限)' : '');
+    }
+    if (process.env.PET_FIT_DEBUG) {
+      console.log('[fit-pet] req', petW + 'x' + petH, 'cy', cyScreen, 'cur', cur.y, '-> y', pos.y, 'h', h, capped ? 'capped' : '');
+    }
+    return { ok: true, w, h, x: pos.x, y: pos.y, capped, maxW, maxH, maxPetW, maxPetH };
+  } catch (err) {
+    console.error('[window] win:fit-pet 异常:', err && err.message);
+    return { ok: false };
   }
 });
 
@@ -1514,16 +1639,10 @@ if (!gotLock) {
     // CommandOrControl+Alt+M = 强制关闭穿透（穿透开着时点不到窗口，这是键盘逃生通道）
     globalShortcut.register('CommandOrControl+Alt+M', () => {
       console.log('[shortcut] 强制关闭鼠标穿透');
-      setForcePassthrough(false);           // 连"手动穿透锁"一起解掉
       setPassthrough(false);
     });
     // CommandOrControl+Alt+N = 重新打开穿透
     globalShortcut.register('CommandOrControl+Alt+N', () => setPassthrough(true));
-    // Ctrl+Shift+P = 手动穿透锁的开关（开着的时候窗口点不到，只能靠它 / 托盘救回来）
-    globalShortcut.register('Control+Shift+P', () => {
-      console.log('[shortcut] 切换手动穿透锁');
-      toggleForcePassthrough();
-    });
     // Ctrl+Alt+R = 重新加载页面（改了 index.html 之后不用重启 exe，按一下就生效）
     globalShortcut.register('Control+Alt+R', () => {
       if (win) {

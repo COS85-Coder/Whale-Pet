@@ -29,9 +29,6 @@ let ignoring = true;              // 主进程回声：窗口当前是否穿透
 let modelDragMode = false;        // 全屏透明覆盖：拖拽改成移动模型，不再动窗口
 let inputLocked = false;          // 设置面板/菜单打开时：整窗锁死可点（页面控制）
 let draggingWindow = false;       // 拖窗口期间，谁都别把穿透打开
-let isManualPassthrough = false;  // 主进程广播的"强制穿透"锁
-let lockEl = null;                // 左上角的小锁按钮（injectChrome 里创建）
-let lockHoverHit = false;         // 光标当前是否停在小锁上（锁定时唯一允许的可点区域）
 
 let hitboxEl = null;              // 命中盒元素（injectChrome 里创建）
 let hitZone = HITBOX_FALLBACK;    // 生效中的命中盒参数
@@ -79,9 +76,47 @@ function collectRects() {
 
 /** 发一次矩形列表。空数组也是有效心跳（渲染层活着，只是暂时没有可点区域）。 */
 function sendRects() {
+  syncHitboxToPet();          // 缩放过/换过皮/窗口改过尺寸：命中盒先跟上宠物，再量矩形
   let rects = [];
   try { rects = collectRects(); } catch (err) { rects = []; }
   ipcRenderer.send('pet:rects', rects);
+}
+
+/* ---------------- 命中盒跟随宠物实际显示框 ----------------
+   配置里的 HITBOX 是「窗口的 70% × 85%」这种比例盒，它不随模型缩放变化，
+   所以放大缩小之后可点区域还是原来那一圈，比宠物大一圈（点空处也算点到了她）。
+   页面那边 #model-hit 是"精确盖住模型包围盒"的接球层（syncModelHit 维护，
+   缩放、换皮、resize 后都会重算），这里直接拿它的矩形当命中盒，
+   每次发矩形列表前同步一次 —— 心跳 100ms 一次，所以上面三种变化最迟 100ms 内生效。 */
+let hitboxKey = '';
+let hitboxEverSynced = false;
+
+function syncHitboxToPet() {
+  if (!hitboxEl) return;
+  const pet = document.querySelector('#model-hit');
+  const r = pet ? pet.getBoundingClientRect() : null;
+  const ok = !!r && r.width > 4 && r.height > 4 && isFinite(r.left) && isFinite(r.top);
+  if (!ok) {
+    // 模型还没加载好 / 皮肤正在切换：保持上一次的位置。
+    // 不能退回比例盒——那正是"比宠物大一圈"的来源；实在一次都没同步过才用比例盒。
+    if (hitboxEverSynced) return;
+    applyHitboxStyle();
+    return;
+  }
+  const x = Math.round(r.left);
+  const y = Math.round(r.top);
+  const w = Math.round(r.width);
+  const h = Math.round(r.height);
+  const key = x + ',' + y + ',' + w + ',' + h;
+  if (key === hitboxKey) return;              // 没变化就不写样式，别制造无谓的重排
+  hitboxKey = key;
+  hitboxEverSynced = true;
+  hitboxEl.style.left = x + 'px';
+  hitboxEl.style.top = y + 'px';
+  hitboxEl.style.bottom = 'auto';
+  hitboxEl.style.transform = 'none';
+  hitboxEl.style.width = w + 'px';
+  hitboxEl.style.height = h + 'px';
 }
 
 let pointerTimer = null;
@@ -104,20 +139,10 @@ function reportPointer(x, y, immediate) {
   if (!isFinite(x) || !isFinite(y)) return;
   lastPoint.x = x;
   lastPoint.y = y;
-  syncLockHover(x, y);
   pointerPending = { x: x, y: y };
   if (immediate) { flushPointer(); return; }
   if (pointerTimer) return;
   pointerTimer = setTimeout(flushPointer, POINTER_THROTTLE_MS);
-}
-
-/** 强制穿透期间唯一的例外：光标停在小锁按钮上 → 申请临时可点。 */
-function syncLockHover(x, y) {
-  let onLock = false;
-  if (isManualPassthrough) onLock = inRect(rectOf(lockEl), x, y);
-  if (onLock === lockHoverHit) return;
-  lockHoverHit = onLock;
-  ipcRenderer.send('win:lock-hover', onLock);
 }
 
 /** 配置变更 / 状态回落时：立即重发矩形 + 用最后已知坐标重新定性一次。 */
@@ -164,7 +189,9 @@ function injectChrome() {
     .settings-head, .settings-head h2, .settings-head .settings-mode { cursor: grab; }
     .settings-head:active, .settings-head h2:active, .settings-head .settings-mode:active { cursor: grabbing; }
 
-    /* 关闭键：无边框窗口没有标题栏，右上角给一个（悬停才显形） */
+    /* 关闭键：无边框窗口没有标题栏，右上角给一个。
+       平时完全隐身（opacity 0），只有鼠标移到它那一小块才淡入 —— 显隐由
+       chromium 的 body.chrome-hot 控制（见 bindChromeReveal / index.html）。 */
     .electron-close {
       position: fixed; top: 8px; right: 10px; width: 26px; height: 26px;
       z-index: 99999; border-radius: 50%;
@@ -175,7 +202,6 @@ function injectChrome() {
       cursor: pointer; opacity: 0; transition: opacity .18s ease, color .18s ease;
       -webkit-app-region: no-drag; -webkit-user-select: none;
     }
-    html.in-electron:hover .electron-close { opacity: .85; }
     .electron-close:hover { color: #ef4444; background: #fff; }
 
     /* 右键菜单：自己画一个（Electron 默认没有上下文菜单，正好用来自定义缩放） */
@@ -199,24 +225,6 @@ function injectChrome() {
     .pet-menu-item:hover { background: #fff1f6; color: #e05d87; }
     .pet-menu-item .k { color: #a9b6c6; font-size: 11px; }
     .pet-menu-sep { height: 1px; margin: 4px 6px; background: #ffe3ee; }
-
-    /* 穿透小锁：左上角齿轮右边。穿透状态下也必须能点 —— 靠主进程的 multi-rect
-       例外规则（矩形列表里含 #pet-icon-dock，见 passthrough-config.js 的 EXTRA_SELECTORS）。 */
-    .pet-lock {
-      position: relative;
-      width: 26px; height: 26px; padding: 0;
-      z-index: 99999;                 /* 压过放大后的画布 */
-      display: flex; align-items: center; justify-content: center;
-      border: none; border-radius: 50%;
-      background: rgba(255,255,255,.72);
-      color: #7b8794; font-size: 13px; line-height: 1;
-      cursor: pointer;
-      box-shadow: 0 2px 8px rgba(120,140,180,.16);
-      -webkit-app-region: no-drag;
-      transition: background .16s ease, color .16s ease, transform .16s ease;
-    }
-    .pet-lock:hover { background: #fff; transform: scale(1.06); }
-    .pet-lock.is-passthrough { background: rgba(255,238,246,.92); color: #e05d87; }
   `;
   document.head.appendChild(style);
 
@@ -227,23 +235,10 @@ function injectChrome() {
   close.addEventListener('click', () => ipcRenderer.send('win:quit'));
   document.body.appendChild(close);
 
-  // 鼠标穿透小锁：🔒 = 可交互，🔓 = 强制穿透（点一下切回来）
-  lockEl = document.createElement('button');
-  lockEl.type = 'button';
-  lockEl.id = 'passthrough-lock';
-  lockEl.className = 'pet-lock';
-  lockEl.title = '鼠标穿透锁：🔒 可交互 / 🔓 强制穿透（快捷键 Ctrl+Shift+P 也能切）';
-  lockEl.textContent = '🔒';
-  lockEl.addEventListener('click', (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    setManualPassthrough(!isManualPassthrough);
-  });
+  // 穿透完全交给命中盒自动判定：这里不再生成"手动穿透锁"按钮
   const iconDock = document.getElementById('pet-icon-dock');
   if (iconDock) iconDock.classList.add('js-interactive');   // 左上工具组整块算可点矩形
-  (iconDock || document.body).appendChild(lockEl);
   if (iconDock) bindIconDockDrag(iconDock);
-  syncLockUI();
   injectHitbox();
 }
 
@@ -329,16 +324,6 @@ function bindIconDockDrag(dock) {
   }, true);
 }
 
-// 锁图标的状态回显：只在主进程广播真相后改，避免"图标先变、窗口没变"
-function syncLockUI() {
-  if (!lockEl) return;
-  lockEl.textContent = isManualPassthrough ? '🔓' : '🔒';
-  lockEl.classList.toggle('is-passthrough', isManualPassthrough);
-  lockEl.title = isManualPassthrough
-    ? '当前：强制穿透（鼠标穿过窗口）。点一下 / Ctrl+Shift+P 恢复交互'
-    : '当前：正常交互。点一下切换为强制穿透';
-}
-
 function bindHitboxHover() {
   // 事件驱动 + 心跳：光标一动就报坐标（16ms 节流），矩形列表每 heartbeatMs 重发一次。
   // 穿透态下窗口照样收得到 mousemove（主进程用的 setIgnoreMouseEvents(true, {forward:true})），
@@ -392,28 +377,7 @@ function bindHitboxHover() {
 /* 右键菜单已经搬到主进程（main.js 的 bindContextMenu()：webContents 的 contextmenu
    + Menu.popup()），这里不再自己画 DOM 菜单 —— 原因见那边注释。 */
 
-/* 中键 = 手动穿透锁开关：只发一条 IPC，状态以主进程为准 */
-function toggleManualPassthrough() {
-  ipcRenderer.send('win:toggle-manual-passthrough');
-}
-
-/* 手动优先锁定（Manual Lock）：真正的"强制穿透"。
-   状态以主进程为准：这里先标记，主进程落完 setIgnoreMouseEvents(true) 后会回声确认。 */
-function setManualPassthrough(on) {
-  isManualPassthrough = !!on;
-  if (isManualPassthrough) {
-    draggingWindow = false;      // 清掉残留拖拽态，否则拖拽守卫会挡
-    ignoring = true;
-  } else {
-    lockHoverHit = false;
-  }
-  ipcRenderer.send('win:manual-passthrough', isManualPassthrough);
-  console.info("[passthrough] 手动穿透锁 -> " + (isManualPassthrough ? "ON（Ctrl+Shift+P 解除）" : "OFF"));
-}
-
-function toggleManualPassthroughLock() {
-  setManualPassthrough(!isManualPassthrough);
-}
+/* 注：页面侧的「🔒/🔓 穿透锁」已删 —— 穿透只由命中盒自动判定（主进程那套矩形 + 滞回）。 */
 
 /* ------------------------------------------------------------------------ */
 /* 右键长按拖拽窗口                                                          */
@@ -584,31 +548,82 @@ function bindWindowDrag() {
     ipcRenderer.send('win:show-context-menu');
   });
 
-  /* 中键快捷穿透：
-     - 和托盘里的「锁定窗口可点」是同一个动作：
-         自动档（指着命中盒才可点）  ⇄  锁定可点（整窗都能点）
-       —— 卡在"点不到她"的时候按一下中键就能救回来，再按一下回到自动档；
-     - 必须 preventDefault，否则 Chromium 会进"中键自动滚动"模式；
-     - auxclick 也要拦，Windows 上中键默认粘贴；
-     - 只认真正的中键按下，不参与拖拽（button===1 不进 bindWindowDrag 的 mode）。
-     状态只由主进程一处维护（manualPassthrough），这里只发一条 IPC，
-     避免"页面以为锁了、主进程以为没锁"这种两套状态打架的老坑。 */
+  /* 中键不再绑任何功能（原来这里切"锁定可点"，一按整窗就不穿透，没法用）。
+     只把浏览器默认行为拦掉：中键自动滚动、Windows 上中键粘贴，
+     在桌宠这种小透明窗里全是干扰。 */
   document.addEventListener('mousedown', (ev) => {
     if (ev.button !== 1) return;
     ev.preventDefault();
-    ev.stopPropagation();
-    if (dragging || mode) return;            // 拖窗口途中不切，免得拖到一半状态翻转
-    ipcRenderer.send('win:toggle-manual-passthrough');   // 中键 = 手动穿透锁开关
   }, true);
   document.addEventListener('auxclick', (ev) => {
     if (ev.button === 1) ev.preventDefault();
   }, true);
 }
 
+/* ---------------- 左上 ⚙/🐳 与右上 ✕ 的显隐 ----------------
+   平时全隐藏，鼠标移到那一小块区域才淡入，离开 1 秒后淡出。
+   （气泡期间由 index.html 的 body.bubbling 规则强制隐藏，这里只管热区。）
+
+   为什么用 document 上的 mousemove 而不是元素的 :hover：
+     · 工具组容器是 pointer-events:none（只有按钮本身吃鼠标），:hover 在按钮间隙会闪；
+     · ✕ 是 preload 注入的、工具组是页面里的，两处的显隐要一起动。
+   "那一小块区域"就是这两个元素的包围盒——也正是 passthrough-config 里
+   EXTRA_SELECTORS 注册的可点矩形，所以隐形时窗口照样在这里接得住鼠标。 */
+const CHROME_HIDE_MS = 1000;
+let chromeHot = false;
+let chromeHideTimer = null;
+
+function setChromeHot(on) {
+  if (on === chromeHot) return;
+  chromeHot = on;
+  if (document.body) document.body.classList.toggle('chrome-hot', on);
+}
+
+function cancelChromeHide() {
+  if (chromeHideTimer) { clearTimeout(chromeHideTimer); chromeHideTimer = null; }
+}
+
+function scheduleChromeHide() {
+  // 已经在倒计时就不重置：否则指针在窗口里反复晃，永远走不到淡出那一步
+  if (chromeHideTimer) return;
+  chromeHideTimer = setTimeout(() => {
+    chromeHideTimer = null;
+    setChromeHot(false);
+  }, CHROME_HIDE_MS);
+}
+
+function chromeHitTest(x, y) {
+  const els = [document.getElementById('pet-icon-dock'), document.querySelector('.electron-close')];
+  for (let i = 0; i < els.length; i++) {
+    const el = els[i];
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+  }
+  return false;
+}
+
+function bindChromeReveal() {
+  document.addEventListener('mousemove', (ev) => {
+    if (chromeHitTest(ev.clientX, ev.clientY)) {
+      cancelChromeHide();
+      setChromeHot(true);
+    } else if (chromeHot) {
+      scheduleChromeHide();
+    }
+  }, { passive: true });
+
+  // 指针整个离开窗口 / 窗口失焦：收不到更多 mousemove，直接开始倒计时
+  document.addEventListener('mouseleave', () => { if (chromeHot) scheduleChromeHide(); });
+  window.addEventListener('blur', () => { if (chromeHot) scheduleChromeHide(); });
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   injectChrome();
   bindHitboxHover();
   bindWindowDrag();
+  bindChromeReveal();
 });
 
 // 命中盒参数由主进程下发（唯一真相在 passthrough-config.js）
@@ -636,29 +651,8 @@ ipcRenderer.on('passthrough:state', (_evt, on) => {
   // 两个方向都要同步，只同步 on=true 会让 ignoring 长期偏向 false，
   // 下一次手动切换就会被"状态没变"短路掉。
   ignoring = !!on;
-});
-
-// 手动穿透锁的真相（中键 / 托盘 / Ctrl+Shift+P 都会广播到这里）
-ipcRenderer.on('passthrough:manual', (_evt, on) => {
-  isManualPassthrough = !!on;
-  if (isManualPassthrough) {
-    ignoring = true;                  // 窗口现在是真的穿透
-  } else {
-    // 解除锁定后按最后一次坐标重判：主进程会按真实位置重算并回声
-    refreshHover();
-  }
-  console.info('[passthrough] 锁状态同步 →', isManualPassthrough ? 'ON' : 'OFF');
-  syncLockUI();
-});
-
-// 注意：原 `passthrough:lock-hover` 监听已移除 —— 主进程从不发这条通道，
-// lockHoverHit 由本地 syncLockHover() 自己维护（IPC 审计 2026-10 一致性清理）。
-
-// 托盘里的「锁定窗口可点」：true = 整窗可点（主进程用 manual hold 实现）
-ipcRenderer.on('win:passthrough-state', (_evt, locked) => {
-  inputLocked = !!locked;
-  ipcRenderer.send('win:ui-lock', inputLocked);   // 同步锁死自动判定
-  refreshHover();
+  // 窗口一旦回到穿透态，说明指针已经不在窗口里了 —— 工具组/关闭键该开始淡出
+  if (on && chromeHot) scheduleChromeHide();
 });
 
 // 游戏模式：主进程托盘勾选 → 原样转成页面认得的 pet-shell 消息，
@@ -669,16 +663,20 @@ ipcRenderer.on('game:mode', (_evt, on) => {
 
 contextBridge.exposeInMainWorld('petDesktop', {
   isElectron: true,
-  // 页面用于摸摸头前置拦截：自动穿透和手动强制穿透时都禁止触发。
-  isPointerPassthrough: () => isManualPassthrough || ignoring,
+  // 页面用于摸摸头前置拦截：窗口当前是穿透态就别触发。
+  isPointerPassthrough: () => ignoring,
   quit: () => ipcRenderer.send('win:quit'),
   hide: () => ipcRenderer.send('win:hide'),
-  togglePassthrough: () => ipcRenderer.send('win:toggle-passthrough'),
-  // 手动穿透锁：true = 强制穿透（自动探针全部闭嘴），false = 回到自动档
-  setManualPassthrough: (on) => setManualPassthrough(!!on),
-  isManualPassthrough: () => isManualPassthrough,
   // 全屏覆盖模式：拖拽改为移动模型（窗口不动）
   setModelDrag: (on) => { modelDragMode = !!on; },
+  // 小窗口跟宠：把窗口往 dx/dy 方向推（主进程节流到 30 次/秒并夹在工作区内），
+  // 返回真实挪动的水平距离；被屏幕边缘挡住时返回 0。
+  moveWindowBy: (dx, dy) => ipcRenderer.invoke('win:move-by', {
+    dx: Number(dx) || 0,
+    dy: Number(dy) || 0
+  }),
+  // 气泡只显示三行时，点气泡开一个普通窗口看全文
+  openText: (text) => ipcRenderer.send('pet:open-text', { text: String(text || '') }),
   // 页面想临时推一把穿透状态：交给主进程的 nudge hold（1.2s 后自动交回判定）
   setPassthrough: (on) => ipcRenderer.send('win:set-passthrough', !!on),
   setAlwaysOnTop: (on) => ipcRenderer.send('win:always-on-top', !!on),
@@ -689,6 +687,10 @@ contextBridge.exposeInMainWorld('petDesktop', {
     width: Number(w) || 0,
     height: Number(h) || 0
   }),
+  // 窗口跟宠物走：报宠物实际尺寸 + 它在窗口里的中心，主进程按固定边距重设窗口
+  fitPetWindow: (req) => ipcRenderer.invoke('win:fit-pet', req || {}),
+  // 立刻重发一遍穿透矩形（缩放 / 换皮 / 换动作帧 / 窗口改尺寸后调用，不等 100ms 心跳）
+  syncRects: () => refreshHover(),
   // 设置面板的「重启后端」：主进程杀掉再拉起 uvicorn
   restartBackend: () => ipcRenderer.send('backend:restart'),
   setInputLock: (on) => {

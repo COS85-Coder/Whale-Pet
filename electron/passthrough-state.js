@@ -17,18 +17,17 @@ const STATE = Object.freeze({
 });
 
 // 越靠前越优先。
-//   lock   —— 强制穿透时左上角小锁仍可点（唯一例外）
-//   force  —— 托盘/Ctrl+Shift+P 的"强制鼠标穿透"
 //   stale  —— 渲染层心跳超时（页面挂了）：必须压过一切"可点"来源放回穿透，
 //             否则一个再也画不出界面的窗口会把整块桌面锁死
 //   drag   —— 拖拽窗口期间绝不能被打回穿透，否则事件链一断就拖丢
 //   menu   —— 右键菜单弹出期间整窗可点，否则菜单点不动
 //   ui     —— 设置面板/聊天输入等页面级输入锁
-//   manual —— 托盘的"锁定窗口可点"
 //   large  —— 全屏大模式（历史遗留 Hold，目前没有发起方）
 //   nudge  —— 快捷键一次性推一把（1.2s 后交回自动判定）
+// 注：'manual'（托盘的"锁定窗口可点"）已随该常驻档一起删除——一按整窗就不穿透，
+//     后面的软件全点不到、桌宠也拖不动，没法用。临时干预只保留上面的 nudge。
 const HOLD_PRIORITY = Object.freeze([
-  'lock', 'force', 'stale', 'drag', 'menu', 'ui', 'manual', 'large', 'nudge',
+  'stale', 'drag', 'menu', 'ui', 'large', 'nudge',
 ]);
 
 const DEFAULT_HYSTERESIS_MS = 180;
