@@ -3013,9 +3013,8 @@
       petActionClearWalkTimer();
       petActionState.sleeping = true;
       if (pixel) {
-        if (typeof window.petPixelStop === "function") window.petPixelStop();
-        /* Q版素材只有 idle / walk / turn 三套帧，没有睡姿帧：
-           按约定"保持当前帧"，再用 😴 贴纸表达睡着 */
+        /* Q 版：走完整的睡觉流程（打哈欠 → 床 → 躺下 → 被子）；素材缺失时退回只贴 😴 */
+        if (pixelSleepStart("action")) return { ok: true, note: "pixel-sleep-scene" };
         if (typeof window.petShowSticker === "function") window.petShowSticker("sleepy", "");
         return { ok: true, note: "pixel-sleep-keep-frame" };
       }
@@ -3027,6 +3026,7 @@
       petActionState.sleeping = false;
       petActionClearWalkTimer();
       if (pixel) {
+        if (pixelWakeUp("action")) return { ok: true, note: "pixel-wake-scene" };
         if (typeof window.petPixelStop === "function") window.petPixelStop();
         if (typeof window.petShowSticker === "function") window.petShowSticker("excited", "");
         return { ok: true, note: "pixel-stand" };
@@ -8412,6 +8412,7 @@ function getPetRectRaw() {
     );
     fit();
     // 窗口尺寸一变就立刻重算命中盒并发给主进程，别等 100ms 心跳
+    sleepRelayout();          // 睡着时床/被子按新窗口重新摆一遍
     syncModelHit();
     requestRectSync();
   }
@@ -8612,6 +8613,21 @@ function getPetRectRaw() {
     });
   }
 
+  /* 单张图 → 一张 Texture（睡觉素材用：床/躺姿/被子各一张，不带帧表） */
+  async function loadPixelSingle(url) {
+    try {
+      var img = await pixelFreshImage(url);
+      var mode = PIXI.SCALE_MODES ? PIXI.SCALE_MODES.NEAREST : 0;
+      var base = new PIXI.BaseTexture(img, { scaleMode: mode });
+      var tex = new PIXI.Texture(base);
+      if (tex.baseTexture) tex.baseTexture.scaleMode = mode;
+      return tex;
+    } catch (e) {
+      console.warn("[pixel] 素材没取到：", url, e && e.message);
+      return null;
+    }
+  }
+
   /* 一套帧表 → 有序 Texture 数组（按帧矩形的 x 从左到右取，避免 key 排序出错） */
   async function loadPixelSet(jsonUrl, pngUrl) {
     var sheet = await loadPixelSheet(jsonUrl);
@@ -8652,6 +8668,16 @@ function getPetRectRaw() {
     var walk = await loadPixelSet("/static/pixel/pet-walk.json", "/static/pixel/pet-walk.png");
     var turn = await loadPixelSet("/static/pixel/pet-turn.json", "/static/pixel/pet-turn.png");
     pixelAnims = { idle: idle, walk: walk, turn: turn };
+
+    /* 睡觉素材：缺哪张就整段关掉（只剩原来的站姿，不报错、不白屏） */
+    var yawnTex = await loadPixelSingle("/static/pixel/pet-yawn.png");
+    var bedTex = await loadPixelSingle("/static/pixel/sleep-bed.png");
+    var lieTex = await loadPixelSingle("/static/pixel/sleep-lie.png");
+    var quiltTex = await loadPixelSingle("/static/pixel/sleep-quilt.png");
+    pixelSleepTex = (yawnTex && bedTex && lieTex && quiltTex)
+      ? { yawn: yawnTex, bed: bedTex, lie: lieTex, quilt: quiltTex }
+      : null;
+    if (!pixelSleepTex) console.warn("[pixel] 睡觉素材不全，睡觉流程已关闭");
 
     var sprite = new PIXI.AnimatedSprite(idle);
     sprite.animationSpeed = 0.1;    // 60fps × 0.1 ≈ 6fps
@@ -8856,6 +8882,7 @@ function getPetRectRaw() {
   function pixelRequestWalk(dir, over) {
     if (!PIXEL_MODE) return false;                      // Live2D：拒绝一切走动请求
     if (!model || !model.__pixel) return false;
+    if (sleepIsSleeping()) return false;                // 睡着的时候不许走动（先醒再说）
     if ((pixelState === "turn" || pixelState === "turnback") && pixelTurnToken) return false;   // 真的在转身才不打断
     if (dir !== -1 && dir !== 1) dir = pixelWalkDirTowardX(pixelAimXCss());
     over = over || {};
@@ -9010,6 +9037,7 @@ function getPetRectRaw() {
         fitPixel();
       }
       pixelWalkTick(dt);
+      pixelSleepTick(dt);
       if (pixelState === "walk" && model) model.position.y = pixelBaseY + pixelBobOffset();
     });
   }
@@ -9026,8 +9054,7 @@ function getPetRectRaw() {
   /* 外部触发走动（托盘「让她走走」）：方向缺省朝鼠标那一侧 */
   window.petPixelWalk = function (dir) {
     if (!PIXEL_MODE) return false;
-    pixelRequestWalk(dir);
-    return true;
+    return pixelRequestWalk(dir);        // 真被拒（转身中 / 睡着）就返回 false，别让调用方以为走起来了
   };
 
   /* 切皮肤前先停下：走动 / 转身全部归位到 stand，避免带着 walk 参数换模型 */
@@ -9058,6 +9085,47 @@ function getPetRectRaw() {
       };
     },
     walk: function (dir, over) { pixelRequestWalk(dir, over); return pixelState; },
+    /* 睡觉序列：sleep() 立刻睡、sleepStats() 看当前相位/层级/布局、wake() 立刻醒 */
+    sleep: function (opts) { return pixelSleepStart("debug", opts); },
+    /* 把"最后一次操作"往前挪 N 毫秒，用来验 5 分钟自动睡（不用真等 5 分钟） */
+    idle: function (ms) { pixelIdleSince = Date.now() - (isNum(Number(ms)) ? Number(ms) : 0); return pixelIdleSince; },
+    wake: function () { return pixelWakeUp("debug"); },
+    sleepStats: function () {
+      var S = pixelSleepScene;
+      var order = app && app.stage ? app.stage.children.map(function (c) {
+        if (c === sleepBack) return "bed-layer";
+        if (c === model) return "model";
+        if (c === sleepFront) return "lie+quilt";
+        return c.name || "other";
+      }) : [];
+      return {
+        phase: pixelSleepPhase,
+        t: Math.round(pixelSleepT * 1000) / 1000,
+        idleMs: pixelIdleSince ? Date.now() - pixelIdleSince : -1,
+        thresholdMs: SLEEP_IDLE_MS,
+        textures: pixelSleepTex ? Object.keys(pixelSleepTex) : [],
+        layersBottomToTop: order,
+        bed: sleepBack ? { visible: sleepBack.visible, alpha: Math.round(sleepBack.alpha * 100) / 100,
+                           y: sleepBedSprite ? Math.round(sleepBedSprite.position.y * 10) / 10 : null,
+                           h: sleepBedSprite ? Math.round(sleepBedSprite.height * 10) / 10 : null } : null,
+        lie: sleepLieSprite ? { alpha: Math.round(sleepLieSprite.alpha * 100) / 100,
+                                x: Math.round(sleepLieSprite.position.x * 10) / 10,
+                                y: Math.round(sleepLieSprite.position.y * 10) / 10 } : null,
+        quilt: sleepQuiltSprite ? { alpha: Math.round(sleepQuiltSprite.alpha * 100) / 100,
+                                    y: Math.round(sleepQuiltSprite.position.y * 10) / 10 } : null,
+        modelAlpha: model ? Math.round(model.alpha * 100) / 100 : null,
+        modelVisible: model ? model.visible : null,
+        modelY: model ? Math.round(model.position.y * 10) / 10 : null,
+        modelBaseY: Math.round(pixelBaseY * 10) / 10,
+        modelScale: model ? Math.round(model.scale.y * 1000) / 1000 : null,
+        stageMult: STAGE_MULT,
+        scene: S ? { f: Math.round(S.f * 1000) / 1000, W: S.W, H: S.H,
+                     bedY: Math.round(S.bed.y * 10) / 10, bedH: Math.round(S.bed.h * 10) / 10,
+                     bedBottomGap: Math.round((S.H - (S.bed.y + S.bed.h)) * 10) / 10 } : null,
+        winInner: [window.innerWidth, window.innerHeight],
+        winScreen: [window.screenX, window.screenY]
+      };
+    },
     /* 钉住目标 x：aim(320) → 之后 dir 缺省的走动一律朝右；aim(null) 交回自动判定 */
     aim: function (x) {
       pixelAimOverrideX = (x == null) ? null : (isNum(Number(x)) ? Number(x) : null);
@@ -9074,6 +9142,308 @@ function getPetRectRaw() {
     stand: function () { pixelClearTimer(); pixelEnterStand(); return pixelState; },
     log: function () { return pixelStateLog.slice(); }
   };
+
+  /* ==================== Q 版睡觉（只对像素皮肤） ====================
+     层级（从下往上）：sleepBack（床）→ 角色（站姿 model / 躺姿 sleepLie）→ sleepQuilt（被子）
+     流程：5 分钟没操作 → 打哈欠 → 床淡入 → 躺下（站姿淡出、躺姿淡入）→ 盖被子 → 睡着
+           鼠标一动 / 键盘一敲 / 光标移动 → 被子掀开 → 起身 → 床收起（整套反着播一遍）
+     素材：static/pixel/pet-yawn.png（320×320，与 idle 同基线）/
+           sleep-bed.png / sleep-lie.png / sleep-quilt.png
+     ============================================================== */
+  var SLEEP_IDLE_MS = 5 * 60 * 1000;    // 5 分钟没操作就睡
+  var SLEEP_YAWN_MS = 1200;             // 打哈欠：一个站姿表情帧
+  var SLEEP_BED_MS = 340;               // 床从下面浮上来 + 淡入
+  var SLEEP_LIE_MS = 520;               // 躺下（站姿先淡出 → 躺姿再淡入，不叠影）
+  var SLEEP_QUILT_MS = 320;             // 被子盖上
+  var SLEEP_WAKE_QUILT_MS = 240;
+  var SLEEP_WAKE_LIE_MS = 440;
+  var SLEEP_WAKE_BED_MS = 280;
+  var SLEEP_CURSOR_POLL_MS = 400;       // 睡着时轮询全局光标，动了就醒
+
+  var pixelSleepTex = null;             // { yawn, bed, lie, quilt }
+  var sleepBack = null, sleepFront = null;
+  var sleepBedSprite = null, sleepLieSprite = null, sleepQuiltSprite = null;
+  var pixelSleepPhase = "off";          // off | yawn | bed | lie | quilt | asleep | wake-quilt | wake-lie | wake-bed
+  var pixelSleepT = 0;                  // 当前阶段已过秒数
+  var pixelSleepScene = null;           // 布局结果（CSS 单位）
+  var pixelIdleSince = 0;               // 最后一次"有操作"的时间戳
+  var sleepCursorTimer = null;
+  var sleepCursorLast = null;
+
+  function sleepEaseOut(k) { var u = 1 - k; return 1 - u * u * u; }
+  function sleepIsSleeping() { return pixelSleepPhase !== "off"; }
+  function sleepIsAnimating() { return pixelSleepPhase !== "off" && pixelSleepPhase !== "asleep"; }
+
+  /* 布局：设计基准是 330×180 的床；窄窗口按比例缩，床底离窗口底 6px（窗口本身在工作区内，压不到任务栏） */
+  function sleepLayout() {
+    if (!container || !isFinitePositive(pixelBaseScale)) return null;
+    var W = container.clientWidth, H = container.clientHeight;
+    if (!isFinitePositive(W) || !isFinitePositive(H)) return null;
+    var f = Math.min(1, (W - 4) / 330);
+    if (!(f > 0)) f = 1;
+    var bedW = 330 * f, bedH = 180 * f;
+    var bedX = (W - bedW) / 2;
+    var bedY = H - 6 - bedH;
+    /* 躺姿 / 被子和床的相对位置：躺姿 300×128、被子 300×114，按 330×180 的床量出来的接缝。
+       被子只盖身体：上沿压在她肩/下巴以下，头和脸整个留在被子外面 */
+    /* 被子稍微缩到 0.95，右沿正好落在床尾内侧，不会顶到窗口边缘被裁掉 */
+    var qs = 0.95;
+    pixelSleepScene = {
+      f: f, W: W, H: H, qs: qs,
+      bed: { x: bedX, y: bedY, w: bedW, h: bedH },
+      lie: { x: bedX + 18 * f, y: bedY - 32 * f, w: 300 * f, h: 128 * f },
+      quilt: { x: bedX + 40 * f, y: bedY + 22 * f, w: 300 * qs * f, h: 114 * qs * f }
+    };
+    return pixelSleepScene;
+  }
+
+  /* 把布局落到 PIXI 对象上（stage 单位 = CSS × STAGE_MULT） */
+  function sleepApplyLayout() {
+    var S = pixelSleepScene;
+    if (!S || !sleepBedSprite) return;
+    var us = pixelBaseScale * S.f;
+    var M = STAGE_MULT;
+    sleepBedSprite.scale.set(us);
+    sleepBedSprite.position.set(S.bed.x * M, S.bed.y * M);
+    sleepLieSprite.scale.set(us);
+    sleepLieSprite.position.set(S.lie.x * M, S.lie.y * M);
+    sleepQuiltSprite.scale.set(us * (S.qs || 1));       // 被子按自己的 0.95 缩，别顶到窗口边缘
+    sleepQuiltSprite.position.set(S.quilt.x * M, S.quilt.y * M);
+  }
+
+  /* 局部微调（相位动画里用）：dx / dy 是 CSS px，累加到布局基准上 */
+  function sleepPlace(sprite, base, dx, dy) {
+    if (!sprite || !base) return;
+    var M = STAGE_MULT;
+    sprite.position.set((base.x + dx) * M, (base.y + dy) * M);
+  }
+
+  function sleepRelayout() {
+    if (!sleepIsSleeping()) return;
+    sleepLayout();
+    sleepApplyLayout();
+  }
+
+  /* 建层级：床插到最底（index 0），躺姿 + 被子挂在最上（模型之后） */
+  function buildSleepStage() {
+    if (!app || !app.stage || !PIXEL_MODE) return false;
+    if (!pixelSleepTex) return false;
+    if (sleepBack) return true;
+
+    sleepBack = new PIXI.Container();
+    sleepBedSprite = new PIXI.Sprite(pixelSleepTex.bed);
+    sleepBedSprite.anchor.set(0, 0);
+    sleepBack.addChild(sleepBedSprite);
+    sleepBack.alpha = 0;
+    sleepBack.visible = false;
+    app.stage.addChildAt(sleepBack, 0);        // 床在最底下
+
+    sleepFront = new PIXI.Container();
+    sleepLieSprite = new PIXI.Sprite(pixelSleepTex.lie);
+    sleepLieSprite.anchor.set(0, 0);
+    sleepLieSprite.alpha = 0;
+    sleepQuiltSprite = new PIXI.Sprite(pixelSleepTex.quilt);
+    sleepQuiltSprite.anchor.set(0, 0);
+    sleepQuiltSprite.alpha = 0;
+    sleepFront.addChild(sleepLieSprite);       // 角色
+    sleepFront.addChild(sleepQuiltSprite);     // 被子在最上
+    sleepFront.visible = false;
+    app.stage.addChild(sleepFront);
+    return true;
+  }
+
+  /* 打哈欠：换成独立的站姿帧（同 320×320 画布、同基线，脚底不跳），播完再回 idle */
+  function pixelShowStill(tex, animName) {
+    if (!model || !tex) return false;
+    pixelAnim = animName || "still";
+    model.textures = [tex];
+    model.animationSpeed = 0;
+    model.loop = false;
+    try { model.gotoAndStop(0); } catch (e) {}
+    model.texture = tex;
+    return true;
+  }
+
+  function sleepEnter(phase) {
+    pixelSleepPhase = phase;
+    pixelSleepT = 0;
+  }
+
+  function pixelSleepStart(source, opts) {
+    if (!PIXEL_MODE || !model || !model.__pixel) return false;
+    if (sleepIsSleeping()) return false;
+    if (!pixelSleepTex || !buildSleepStage()) return false;
+    pixelEnterStand();                       // 走动/转身一律先归位
+    pixelSetState("sleep");
+    sleepLayout();
+    sleepApplyLayout();
+
+    model.visible = true;
+    model.alpha = 1;
+    if (!pixelShowStill(pixelSleepTex.yawn, "yawn")) return false;
+    fitPixel();                              // 哈欠帧本身与 idle 同基线，这一步只是确认布局
+
+    sleepBack.visible = true;
+    sleepBack.alpha = 0;
+    sleepFront.visible = true;
+    sleepLieSprite.alpha = 0;
+    sleepQuiltSprite.alpha = 0;
+    sleepPlace(sleepLieSprite, pixelSleepScene.lie, 26 * pixelSleepScene.f, 12 * pixelSleepScene.f);
+    sleepPlace(sleepQuiltSprite, pixelSleepScene.quilt, 0, -16 * pixelSleepScene.f);
+
+    sleepEnter("yawn");
+    if (!(opts && opts.noCursor)) sleepStartCursorWatch();   // 验收时可以关掉全局光标轮询
+    console.info("[sleep] 开始（" + (source || "idle") + "）");
+    return true;
+  }
+
+  /* 醒来：从当前阶段反着播；正在睡 → 掀被子；还在往里睡 → 直接走最快的那条退场 */
+  function pixelWakeUp(reason) {
+    if (!sleepIsSleeping()) return false;
+    if (pixelSleepPhase === "wake-quilt" || pixelSleepPhase === "wake-lie" || pixelSleepPhase === "wake-bed") return false;
+    if (pixelSleepPhase === "quilt" || pixelSleepPhase === "asleep") sleepEnter("wake-quilt");
+    else if (pixelSleepPhase === "lie") sleepEnter("wake-lie");
+    else sleepEnter("wake-bed");             // yawn / bed：床还没铺好，直接收
+    console.info("[sleep] 醒（" + (reason || "active") + "）");
+    return true;
+  }
+
+  function sleepFinish() {
+    pixelSleepPhase = "off";
+    pixelSleepT = 0;
+    if (sleepBack) { sleepBack.alpha = 0; sleepBack.visible = false; }
+    if (sleepFront) { sleepFront.visible = false; }
+    if (sleepLieSprite) sleepLieSprite.alpha = 0;
+    if (sleepQuiltSprite) sleepQuiltSprite.alpha = 0;
+    if (model) { model.visible = true; model.alpha = 1; }
+    sleepStopCursorWatch();
+    pixelIdleSince = Date.now();
+    pixelEnterStand();                       // 回到站姿 + idle 帧表 + 脚底归位（内部会 fitPixel）
+  }
+
+  function sleepStartCursorWatch() {
+    if (sleepCursorTimer || !window.petDesktop || typeof window.petDesktop.cursor !== "function") return;
+    sleepCursorLast = null;
+    sleepCursorTimer = setInterval(function () {
+      if (!sleepIsSleeping()) { sleepStopCursorWatch(); return; }
+      var p = null;
+      try { p = window.petDesktop.cursor(); } catch (e) { p = null; }
+      Promise.resolve(p).then(function (v) {
+        if (!v || !isNum(v.x) || !isNum(v.y)) return;
+        if (sleepCursorLast && (Math.abs(v.x - sleepCursorLast.x) > 3 || Math.abs(v.y - sleepCursorLast.y) > 3)) {
+          pixelWakeUp("cursor");
+        }
+        sleepCursorLast = v;
+      }, function () {});
+    }, SLEEP_CURSOR_POLL_MS);
+  }
+
+  function sleepStopCursorWatch() {
+    if (sleepCursorTimer) { clearInterval(sleepCursorTimer); sleepCursorTimer = null; }
+    sleepCursorLast = null;
+  }
+
+  /* 每个 tick 推一次相位动画 */
+  function pixelSleepTick(dt) {
+    if (!PIXEL_MODE) return;
+    if (pixelSleepPhase === "off") {
+      if (ready && model && model.__pixel && pixelIdleSince > 0 && (Date.now() - pixelIdleSince) >= SLEEP_IDLE_MS) {
+        pixelSleepStart("idle");
+      }
+      return;
+    }
+    var S = pixelSleepScene;
+    if (!S) return;
+    pixelSleepT += dt;
+    var p = pixelSleepPhase;
+    var f = S.f;
+    var sec = { yawn: SLEEP_YAWN_MS, bed: SLEEP_BED_MS, lie: SLEEP_LIE_MS, quilt: SLEEP_QUILT_MS,
+                "wake-quilt": SLEEP_WAKE_QUILT_MS, "wake-lie": SLEEP_WAKE_LIE_MS, "wake-bed": SLEEP_WAKE_BED_MS };
+    var dur = sec[p] || 0;
+
+    if (p === "yawn") {
+      if (pixelSleepT * 1000 >= dur) sleepEnter("bed");
+      return;
+    }
+
+    var k = dur > 0 ? Math.min(1, (pixelSleepT * 1000) / dur) : 1;
+    var e = sleepEaseOut(k);
+
+    if (p === "bed") {
+      sleepBack.alpha = k;
+      sleepPlace(sleepBedSprite, S.bed, 0, (1 - e) * 18 * f);   // 从下面浮上来
+      if (k >= 1) sleepEnter("lie");
+      return;
+    }
+
+    if (p === "lie") {
+      /* 前后半段分开：先让站姿淡出，再让躺姿淡入。两帧不重叠，就不会出现"两个人"的糊影 */
+      if (k < 0.5) {
+        model.alpha = 1 - k / 0.5;
+        sleepLieSprite.alpha = 0;
+        sleepPlace(sleepLieSprite, S.lie, 26 * f, 12 * f);
+      } else {
+        model.visible = false;
+        var k2 = (k - 0.5) / 0.5;
+        var e2 = sleepEaseOut(k2);
+        sleepLieSprite.alpha = k2;
+        sleepPlace(sleepLieSprite, S.lie, (1 - e2) * 26 * f, (1 - e2) * 12 * f);
+      }
+      if (k >= 1) sleepEnter("quilt");
+      return;
+    }
+
+    if (p === "quilt") {
+      sleepQuiltSprite.alpha = k;
+      sleepPlace(sleepQuiltSprite, S.quilt, 0, -(1 - e) * 16 * f);
+      if (k >= 1) sleepEnter("asleep");
+      return;
+    }
+
+    if (p === "asleep") {
+      var breath = Math.sin(pixelSleepT * 1.6) * 1.2;            // 一点点呼吸，别死板
+      sleepPlace(sleepLieSprite, S.lie, 0, breath);
+      sleepPlace(sleepQuiltSprite, S.quilt, 0, breath);
+      return;
+    }
+
+    if (p === "wake-quilt") {
+      sleepQuiltSprite.alpha = 1 - k;
+      sleepPlace(sleepQuiltSprite, S.quilt, 0, -e * 16 * f);
+      if (k >= 1) sleepEnter("wake-lie");
+      return;
+    }
+
+    if (p === "wake-lie") {
+      /* 反着来：躺姿先淡出，站姿再淡入 */
+      if (k < 0.5) {
+        var k1 = k / 0.5;
+        var e1 = sleepEaseOut(k1);
+        sleepLieSprite.alpha = 1 - k1;
+        sleepPlace(sleepLieSprite, S.lie, e1 * 26 * f, e1 * 12 * f);
+        model.visible = false;
+      } else {
+        sleepLieSprite.alpha = 0;
+        model.visible = true;
+        model.alpha = (k - 0.5) / 0.5;
+      }
+      if (k >= 1) sleepEnter("wake-bed");
+      return;
+    }
+
+    if (p === "wake-bed") {
+      sleepBack.alpha = 1 - k;
+      sleepPlace(sleepBedSprite, S.bed, 0, e * 18 * f);
+      if (k >= 1) sleepFinish();
+      return;
+    }
+  }
+
+  /* 任何操作都算"醒着"，并且把 5 分钟计时清零 */
+  function sleepMarkActive() {
+    pixelIdleSince = Date.now();
+    if (sleepIsSleeping()) pixelWakeUp("active");
+  }
 
   /* 像素版布局：按容器高度定倍率（320×320 帧显示 320–368px 高），底边贴容器底部 96% */
   function fitPixel() {
@@ -9112,6 +9482,12 @@ function getPetRectRaw() {
 
       model.scale.set(pixelFlipX ? -scale : scale, scale);
       pixelBaseY = (SMALL_WIN ? h - 16 * STAGE_MULT : h * 0.96) + MODEL_OFF.y * STAGE_MULT;   // 脚底基准，走路时不变
+      if (sleepIsSleeping()) {
+        /* 睡觉期间站姿模型不许再被摆位置：只更新基准倍率，画面交给睡觉那套布局 */
+        lastScale = scale;
+        sleepRelayout();
+        return;
+      }
       model.position.y = pixelBaseY + pixelBobOffset();           // 起伏只加 0 / -1px
       pixelApplyX();
       lastScale = scale;
@@ -9151,6 +9527,13 @@ function getPetRectRaw() {
         ready = true;
         bindPixelTap();
         fitPixel();
+
+        /* 睡觉那一套：床插到最底、躺姿+被子挂在最上；计时器从"刚起来"开始算 */
+        buildSleepStage();
+        pixelIdleSince = Date.now();
+        ["pointermove", "pointerdown", "keydown", "wheel", "touchstart"].forEach(function (t) {
+          window.addEventListener(t, sleepMarkActive, { passive: true, capture: true });
+        });
 
         /* 验收用的只读快照（只在像素分支挂载）：F12 里 petPixelState() 能直接看到当前帧/缩放/采样方式 */
         window.petPixelState = function () {

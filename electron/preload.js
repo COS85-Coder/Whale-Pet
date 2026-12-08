@@ -691,6 +691,8 @@ contextBridge.exposeInMainWorld('petDesktop', {
   fitPetWindow: (req) => ipcRenderer.invoke('win:fit-pet', req || {}),
   // 立刻重发一遍穿透矩形（缩放 / 换皮 / 换动作帧 / 窗口改尺寸后调用，不等 100ms 心跳）
   syncRects: () => refreshHover(),
+  // 全局光标位置（屏幕坐标 → 窗口内容区 CSS 坐标）：睡着时用它检测"鼠标动了"
+  cursor: () => ipcRenderer.invoke('pet:cursor'),
   // 设置面板的「重启后端」：主进程杀掉再拉起 uvicorn
   restartBackend: () => ipcRenderer.send('backend:restart'),
   setInputLock: (on) => {
