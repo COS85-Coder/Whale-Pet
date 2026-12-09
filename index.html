@@ -9184,15 +9184,16 @@ function getPetRectRaw() {
     var bedW = 330 * f, bedH = 180 * f;
     var bedX = (W - bedW) / 2;
     var bedY = H - 6 - bedH;
-    /* 躺姿 / 被子和床的相对位置：躺姿 215×108、被子 200×92，按 330×180 的床量出来的接缝。
+    /* 躺姿 / 被子和床的相对位置：躺姿 180×90、被子 172×79，按 330×180 的床量出来的接缝。
        躺姿是 3/4 侧躺（顺着床的透视缩短，看得到侧脸和后脑勺），头枕在枕头上、脚到床尾。
-       被子只盖身体：上沿压在下巴以下，头和脸整个留在被子外面；下沿盖过床垫前沿一点，有垂坠 */
+       人缩到床宽的 55%，别把床压小了；躺姿下沿压在床垫面上（床空间 y=117）。
+       被子只盖身体：上沿压在下巴以下，头和脸整个留在被子外面；下沿搭过床垫前沿一点，有垂坠 */
     var qs = 1;
     pixelSleepScene = {
       f: f, W: W, H: H, qs: qs,
       bed: { x: bedX, y: bedY, w: bedW, h: bedH },
-      lie: { x: bedX + 46 * f, y: bedY + 9 * f, w: 215 * f, h: 108 * f },
-      quilt: { x: bedX + 104 * f, y: bedY + 44 * f, w: 200 * qs * f, h: 92 * qs * f }
+      lie: { x: bedX + 66 * f, y: bedY + 27 * f, w: 180 * f, h: 90 * f },
+      quilt: { x: bedX + 116 * f, y: bedY + 66 * f, w: 172 * qs * f, h: 79 * qs * f }
     };
     return pixelSleepScene;
   }

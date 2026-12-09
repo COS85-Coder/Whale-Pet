@@ -12,8 +12,8 @@
 看不出起伏。所以被子用自己的 32 色 MEDIANCUT，保住那层淡蓝。
 
 输出：
-  static/pixel/sleep-lie.png    躺姿，宽 215（3/4 侧躺，随床的透视缩短）
-  static/pixel/sleep-quilt.png  被子，宽 200（带厚度边缘 / 随身体起伏 / 床沿垂坠）
+  static/pixel/sleep-lie.png    躺姿，宽 180（3/4 侧躺，随床的透视缩短）
+  static/pixel/sleep-quilt.png  被子，宽 172（带厚度边缘 / 随身体起伏 / 床沿垂坠）
   static/pixel/pet-yawn.png     打哈欠，320×320 单帧，脚底对齐 BASE_Y=314（与 idle 同基线）
 
 用法：
@@ -31,8 +31,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CANVAS = 320        # 与 pet.png 单帧同尺寸
 ART_H = 306         # 站姿人物高度（同 make_pet_from_image.py）
 BASE_Y = 314        # 站姿脚底（同 make_pet_from_image.py）
-LIE_W = 215         # 躺姿设计宽度（3/4 侧躺，按床的透视缩短；床 330 宽）
-QUILT_W = 200       # 被子设计宽度（从胸口盖到脚，两侧各露一点床垫）
+LIE_W = 180         # 躺姿设计宽度（3/4 侧躺，按床的透视缩短；床 330 宽，人别把床压小了）
+QUILT_W = 172       # 被子设计宽度（比躺姿等比再宽 3%，让右端搭到床尾、别悬空）
 ALPHA_CUT = 110     # alpha 二值化阈值，同 make_pet_from_image.py
 PALETTE_COLORS = 32
 
@@ -95,13 +95,13 @@ def main():
 
     palette = sprite_palette(args.pet)
 
-    # 躺姿：宽度锁 215，高度按比例（约 108）
+    # 躺姿：宽度锁 180，高度按比例（约 90）
     lie = prep(args.lie, palette, target_w=LIE_W)
     lie_path = os.path.join(args.out_dir, "sleep-lie.png")
     lie.save(lie_path)
     print("wrote %s %s" % (lie_path, lie.size))
 
-    # 被子：宽度锁 200，自己一套 32 色（别映射到角色配色，否则淡蓝全变成裙子的白）
+    # 被子：宽度锁 172，自己一套 32 色（别映射到角色配色，否则淡蓝全变成裙子的白）
     quilt = prep(args.quilt, own_palette(args.quilt), target_w=QUILT_W)
     quilt_path = os.path.join(args.out_dir, "sleep-quilt.png")
     quilt.save(quilt_path)
